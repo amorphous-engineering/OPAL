@@ -153,6 +153,33 @@ describe('organization settings', () => {
 		}
 	);
 
+	test.each([
+		[{ separator: '' }, 'separator must be punctuation'],
+		[{ separator: 'x' }, 'separator must be punctuation'],
+		[{ format: '{prefix}{tier_code}{sequence}' }, 'need a separator'],
+		[{ format: '{prefix}{sep}{sequence}{tier_level}' }, 'need a separator'],
+		[{ format: '{prefix}{sep}{tier_code}X{sequence}' }, 'need a separator']
+	])('a part number scheme with two blocks run together (%o) is refused', async (over, fragment) => {
+		const { call, makeUser } = await setup();
+		const admin = makeUser('root', { admin: true });
+		const r = await call(admin, 'POST', '/settings/organization', config({ partNumbering: { ...config().partNumbering, ...over } }));
+		expect(r.status).toBe(422);
+		expect(r.text).toContain(fragment);
+	});
+
+	test('a scheme saved with blocks run together still loads, and is refused on its next save', async () => {
+		const { db, call, makeUser } = await setup();
+		const admin = makeUser('root', { admin: true });
+		await call(admin, 'POST', '/settings/organization', config());
+		const joined = { ...config().partNumbering, separator: '', format: '{prefix}{tier_code}{sequence}' };
+		const raw = JSON.parse(db.select().from(setting).where(eq(setting.key, 'project_config')).get()!.value!);
+		db.update(setting).set({ value: JSON.stringify({ ...raw, partNumbering: joined }) }).where(eq(setting.key, 'project_config')).run();
+		const got = await call(admin, 'GET', '/settings/organization');
+		expect(got.status).toBe(200);
+		expect(got.json.partNumbering).toMatchObject({ separator: '', format: '{prefix}{tier_code}{sequence}' });
+		expect((await call(admin, 'PUT', '/settings/organization', config({ partNumbering: joined }))).status).toBe(422);
+	});
+
 	test('a part number format may embed a literal separator', async () => {
 		const { call, makeUser } = await setup();
 		const admin = makeUser('root', { admin: true });

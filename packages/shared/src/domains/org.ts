@@ -544,6 +544,26 @@ export const PART_NUMBER_VARIABLES = [
 /** The format a new organization starts with: every part gets variant 001. */
 export const DEFAULT_PART_NUMBER_FORMAT = '{prefix}{sep}{tier_code}{sep}{sequence}{sep}{variant}';
 
+/** Punctuation: not empty, and no letter or digit. */
+const isPunctuation = (s: string) => s !== '' && !/[\p{L}\p{N}]/u.test(s);
+
+/**
+ * Why a separator or format lets two blocks run together, or null. Between every two blocks
+ * there is `{sep}` or literal punctuation: a sequence longer than `sequenceDigits` is shown in
+ * full, and `P123456` could be sequence 1234 at tier 56 or sequence 12345 at tier 6.
+ */
+export function partNumberJoinProblem(
+	format: string,
+	separator: string
+): { field: 'separator' | 'format'; message: string } | null {
+	if (!isPunctuation(separator)) return { field: 'separator', message: 'the separator must be punctuation' };
+	const gaps = format.replaceAll('{sep}', separator).split(/\{\w+\}/).slice(1, -1);
+	if (gaps.some((g) => !/[^\p{L}\p{N}]/u.test(g))) {
+		return { field: 'format', message: 'every two blocks in the format need a separator between them' };
+	}
+	return null;
+}
+
 export const zPartNumbering = z
 	.object({
 		prefix: z.string().max(MAX_SHORT).default(''),
@@ -616,6 +636,12 @@ export const zOrgSettingsInput = z
 		customFields: zJsonObject().nullable().optional()
 	})
 	.superRefine((v, ctx) => {
+		// Here and not on zPartNumbering: that schema also checks stored settings on the way
+		// out, and a format saved before this rule must still load so it can be corrected. A
+		// format that zPartNumbering already refused keeps that message: one message per field.
+		const join = partNumberJoinProblem(v.partNumbering.format, v.partNumbering.separator);
+		const refused = join?.field === 'format' && !zPartNumbering.safeParse(v.partNumbering).success;
+		if (join && !refused) ctx.addIssue({ code: 'custom', path: ['partNumbering', join.field], message: join.message });
 		if (new Set(v.tiers.map((t) => t.level)).size !== v.tiers.length) {
 			ctx.addIssue({ code: 'custom', path: ['tiers'], message: 'tier levels must be unique' });
 		}
