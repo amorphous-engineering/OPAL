@@ -1,4 +1,4 @@
-import { contracts } from '@opal/shared';
+import { contracts, PROCEDURE_GUIDE, UNITS } from '@opal/shared';
 import { type Impl, implement } from '../registry.ts';
 import '../services/procedures/hooks.ts';
 import * as procedures from '../services/procedures/index.ts';
@@ -13,6 +13,7 @@ const ok = { ok: true as const };
 export const proceduresImpls = [
 	// Static paths before `/procedures/:id`.
 	implement(p.build, (ctx, i) => procedures.build(ctx, i)),
+	implement(p.guide, () => ({ guide: PROCEDURE_GUIDE, units: UNITS.map(({ code, symbol, name }) => ({ code, symbol, name })) })),
 	implement(p.versions.get, (ctx, i) => versions.getVersion(ctx, i.versionId)),
 	implement(p.versions.qr, (ctx, i) => versions.versionQr(ctx, i.versionId, i.url)),
 	implement(p.list, (ctx, i) => procedures.list(ctx, i)),
