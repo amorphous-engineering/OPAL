@@ -105,7 +105,7 @@ export type ProcedureSignoff = z.infer<typeof zProcedureSignoff>;
 
 /** A sign-off slot as an author sends it: only the role is authored. */
 export const zProcedureSignoffInput = z.object({
-	label: z.string().max(MAX_SHORT).optional(),
+	label: z.string().max(MAX_SHORT).optional().describe('Ignored. The label comes from the position of the slot.'),
 	role: z.string().max(50).nullable().optional()
 });
 
@@ -388,32 +388,61 @@ export type VersionDiff = z.infer<typeof zVersionDiff>;
 
 // ---------------------------------------------------------------- inputs
 
+/*
+ * Field guides. An agent filling in a step sees the field's description and may not have read
+ * `PROCEDURE_GUIDE`, so the rule for a field is said on the field as well.
+ */
+const STEP_TITLE_GUIDE =
+	'A sub-step: the instruction itself, imperative, one action, with its value and unit ("Torque the three mounting bolts to 38 N·m"). ' +
+	'An OP: the stage of work ("Remove the drive belt"). A contingency OP: the condition ("Tensioner bolt head rounded").';
+const INSTRUCTIONS_GUIDE =
+	'Markdown. Only what the title could not hold: how, what done looks like, what to do when it does not go. ' +
+	'Leave it out when the title says everything: the step then shows as one row with a tick. ' +
+	'No source tags, no "[TBD]", no list of tools or parts (those are kit lines).';
+const CALLOUTS_GUIDE =
+	'warning: a person can be hurt. caution: hardware or the work can be damaged. info: neither. ' +
+	'On the sub-step it governs; on an OP only when it holds for every step of it. The hazard and how to avoid it, no action. Use few.';
+const DATA_GUIDE =
+	'Values to record: a reading, a torque, a serial number, a photo. A number takes a unit (procedures_guide lists the codes) and, where the source gives a limit, a spec. ' +
+	'Completing the step already records that it was done, so no yes or no field for "confirmed" or "checked".';
+const SIGNOFFS_GUIDE =
+	'Leave out unless the source or the person asks for an inspection or a witness: every step is already stamped with who completed it. ' +
+	'Each slot is a role or null. Labels come from the position: Primary buyoff, then Secondary buyoff.';
+const REQUIRES_SIGNOFF_GUIDE =
+	'true adds a Secondary buyoff to a sub-step, signed by a different person, or a first slot to an OP with sub-steps. false drops the slots after the first.';
+const PERFORMER_GUIDE = 'A role name (roles_list), only when the source says which role does the step. Shown as a mark; it gates nothing.';
+const DURATION_GUIDE = 'Only when the source or the person gives a time. Never an estimate of your own.';
+const STRICT_GUIDE = 'OPs only: sub-steps must be completed in order. Set it only when doing them out of order would cause harm.';
+const KIT_USAGE_GUIDE = 'consume: the part is used up or installed. tooling: the part is a tool, used and returned.';
+
 /** Fields an author sets on a step. `null` clears a nullable field; absent leaves it alone. */
 const stepFields = {
-	instructions: z.string().max(MAX_MARKDOWN).nullable().optional(),
-	dataSchema: zProcedureDataSchema.nullable().optional(),
-	estimatedDurationMinutes: z.number().int().min(1).nullable().optional(),
+	instructions: z.string().max(MAX_MARKDOWN).nullable().optional().describe(INSTRUCTIONS_GUIDE),
+	dataSchema: zProcedureDataSchema.nullable().optional().describe(DATA_GUIDE),
+	estimatedDurationMinutes: z.number().int().min(1).nullable().optional().describe(DURATION_GUIDE),
 	/** Replace the slots. Null resets to the default (a leaf: Primary buyoff; an OP with sub-steps: none). */
-	signoffs: z.array(zProcedureSignoffInput).nullable().optional(),
+	signoffs: z.array(zProcedureSignoffInput).nullable().optional().describe(SIGNOFFS_GUIDE),
 	/** Sets the role of the first slot. `signoffs` wins when both are sent. */
 	requiredRole: z.string().max(50).nullable().optional(),
 	/** The role that does the step, by name: shown as the role's mark. It gates nothing. */
-	performer: z.string().max(50).nullable().optional(),
+	performer: z.string().max(50).nullable().optional().describe(PERFORMER_GUIDE),
 	/** On: a leaf gets a second slot, an OP with sub-steps a first. Off: drops the slots after the first. */
-	requiresSignoff: z.boolean().optional(),
-	callouts: z.array(zProcedureCallout).nullable().optional(),
-	strictSequence: z.boolean().optional(),
+	requiresSignoff: z.boolean().optional().describe(REQUIRES_SIGNOFF_GUIDE),
+	callouts: z.array(zProcedureCallout).nullable().optional().describe(CALLOUTS_GUIDE),
+	strictSequence: z.boolean().optional().describe(STRICT_GUIDE),
 	workcenterId: z.number().int().nullable().optional(),
 	/** OPs only. Replace the unit slots; null or [] clears them. */
 	units: z.array(zUnitSlot).nullable().optional()
 };
 
+const zStepTitle = z.string().trim().min(1).max(255).describe(STEP_TITLE_GUIDE);
+
 export const zStepAdd = z.object({
 	id: zId,
-	title: z.string().trim().min(1).max(255),
+	title: zStepTitle,
 	isContingency: z.boolean().default(false),
 	/** Parent OP for a sub-step. Omit for a top-level OP. */
-	parentId: z.number().int().optional(),
+	parentId: z.number().int().optional().describe('The OP this sub-step belongs to. Omit to add an OP.'),
 	/**
 	 * Insert right after this step: a sub-step of the same OP, or the OP itself (then the new
 	 * step is its first sub-step when `parentId` is that OP, else the next OP). Omit to append.
@@ -425,44 +454,69 @@ export const zStepAdd = z.object({
 export const zStepUpdate = z.object({
 	id: zId,
 	stepId: zId,
-	title: z.string().trim().min(1).max(255).optional(),
+	title: zStepTitle.optional(),
 	/** OPs only: moves the OP between the numbered and the C-numbered group. */
 	isContingency: z.boolean().optional(),
 	...stepFields
 });
 
-const zBuildStep = z.object({
-	title: z.string().trim().min(1).max(255),
-	instructions: z.string().max(MAX_MARKDOWN).nullable().optional(),
-	requiredRole: z.string().max(50).nullable().optional(),
-	performer: z.string().max(50).nullable().optional(),
-	requiresSignoff: z.boolean().optional(),
-	signoffs: z.array(zProcedureSignoffInput).nullable().optional(),
-	callouts: z.array(zProcedureCallout).nullable().optional(),
-	strictSequence: z.boolean().optional(),
-	estimatedDurationMinutes: z.number().int().min(1).nullable().optional(),
-	workcenterId: z.number().int().nullable().optional(),
-	kit: z
-		.array(
-			z.object({
-				partId: zId,
-				quantity: zQty,
-				usage: z.enum(KIT_USAGES).default('consume'),
-				notes: z.string().max(MAX_TEXT).nullable().optional()
-			})
-		)
+const zKitInto = z.string().trim().min(1).max(100).nullable().optional();
+
+const zBuildKitLine = z.object({
+	partId: zId,
+	quantity: zQty,
+	usage: z.enum(KIT_USAGES).default('consume').describe(KIT_USAGE_GUIDE),
+	notes: z.string().max(MAX_TEXT).nullable().optional(),
+	/** A unit slot key: consuming this line installs the part into the unit bound there. */
+	into: zKitInto
+});
+
+const { units: zBuildUnits, strictSequence: zBuildStrict, ...leafFields } = stepFields;
+
+/** A sub-step of `procedures.build`. */
+const zBuildSubStep = z.object({
+	title: zStepTitle,
+	...leafFields,
+	kit: z.array(zBuildKitLine).optional()
+});
+
+/** An OP of `procedures.build`, with its sub-steps. */
+const zBuildStep = zBuildSubStep.extend({
+	isContingency: z.boolean().default(false).describe('An OP worked only when its condition arises. Numbered C901, C902.'),
+	strictSequence: zBuildStrict,
+	units: zBuildUnits,
+	dependsOn: z
+		.array(z.number().int().min(1))
 		.optional()
+		.describe('OPs this OP waits on, by their position in this list, counted from 1. Only where it cannot start before they end.'),
+	steps: z
+		.array(zBuildSubStep)
+		.default([])
+		.describe('The sub-steps: one action each, in working order. The person completes these one by one. An OP of real work has several.')
+});
+
+export const zProcedureBuild = z.object({
+	projectId: zId,
+	name: z.string().trim().min(1).max(255),
+	description: z
+		.string()
+		.max(MAX_MARKDOWN)
+		.nullable()
+		.optional()
+		.describe('Scope, the source document with its revision and section, and one "Tools:" line for hand tools that are not parts.'),
+	procedureType: z.enum(PROCEDURE_TYPES).default('op').describe('build: the work order produces a part. op: it acts on hardware that already exists.'),
+	steps: z.array(zBuildStep).default([]).describe('The OPs in working order, each with its sub-steps.'),
+	kit: z.array(z.object({ partId: zId, quantity: zQty })).default([]),
+	outputs: z.array(z.object({ partId: zId, quantity: zQty.default('1') })).default([])
 });
 
 const zProcedureId = z.object({ id: zId });
 const zStepRef = z.object({ id: zId, stepId: zId });
 
-const zKitInto = z.string().trim().min(1).max(100).nullable().optional();
-
 const zKitAdd = z.object({
 	partId: zId,
 	quantity: zQty,
-	usage: z.enum(KIT_USAGES).default('consume'),
+	usage: z.enum(KIT_USAGES).default('consume').describe(KIT_USAGE_GUIDE),
 	notes: z.string().max(MAX_TEXT).nullable().optional(),
 	/** A unit slot key: consuming this line installs the part into the unit bound there. */
 	into: zKitInto
@@ -476,7 +530,7 @@ const steps = {
 		method: 'POST',
 		path: '/procedures/:id/steps',
 		summary:
-			'Add an OP (no parentId) or a sub-step to the draft. Numbers follow: OP 1, 2; contingency C901, C902; sub-steps 1.1, 1.2. A number data field takes a unit code (such as in, mm, in_lbf, psi) or a unit written out, and an optional spec.',
+			'Add an OP (no parentId) or a sub-step (parentId) to the draft. An OP is a stage of work; its sub-steps are the actions a person completes one by one. Numbers follow: OP 1, 2; contingency C901, C902; sub-steps 1.1, 1.2. Read procedures_guide first. For a new procedure, procedures_build takes the whole tree in one call.',
 		input: zStepAdd,
 		output: zProcedureStep,
 		access: 'signed-in',
@@ -848,22 +902,28 @@ export const procedures = {
 		method: 'POST',
 		path: '/procedures/build',
 		summary:
-			'Create a procedure with its OPs, step kits, kit and outputs in one call. Every part and workcenter is checked before anything is written.',
-		input: z.object({
-			projectId: zId,
-			name: z.string().trim().min(1).max(255),
-			description: z.string().max(MAX_MARKDOWN).nullable().optional(),
-			procedureType: z.enum(PROCEDURE_TYPES).default('op'),
-			steps: z.array(zBuildStep).default([]),
-			kit: z.array(z.object({ partId: zId, quantity: zQty })).default([]),
-			outputs: z.array(z.object({ partId: zId, quantity: zQty.default('1') })).default([])
-		}),
+			'Create a whole draft procedure in one call: OPs, their sub-steps, contingency OPs, callouts, data fields, sign-offs, unit slots, dependencies, step kits, kit and outputs. Read procedures_guide first. Nothing is written when any part of it is refused.',
+		input: zProcedureBuild,
 		output: z.object({
 			procedure: zProcedure,
 			stepCount: z.number().int(),
 			stepKitCount: z.number().int(),
 			kitCount: z.number().int(),
 			outputCount: z.number().int()
+		}),
+		access: 'signed-in',
+		mcp: true
+	}),
+	guide: op({
+		name: 'procedures.guide',
+		method: 'GET',
+		path: '/procedures/guide',
+		summary:
+			'How to write a procedure: what OPs and sub-steps are, how steps are worded, where callouts, data fields, parts, tools and sign-offs go. With the unit codes a data field takes. Read it before writing or changing a procedure.',
+		input: z.object({}),
+		output: z.object({
+			guide: z.string(),
+			units: z.array(z.object({ code: z.string(), symbol: z.string(), name: z.string() }))
 		}),
 		access: 'signed-in',
 		mcp: true

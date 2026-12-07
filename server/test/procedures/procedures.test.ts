@@ -162,6 +162,56 @@ describe('procedure records', () => {
 		expect(d[0].signoffs[0].role).toBe('Quality');
 	});
 
+	test('build creates the whole tree: OPs, sub-steps, a contingency OP, data fields, slots, dependencies and step kits', async () => {
+		const s = await setup();
+		const bolt = await s.part('Bolt');
+		const car = await s.part('Car');
+		const r = await s.call('POST', '/procedures/build', {
+			projectId: s.proj.id,
+			name: 'Replace the belt',
+			steps: [
+				{ title: 'Record the start', units: [{ key: 'car', label: 'Car', partId: car.id, required: true }], steps: [{ title: 'Record the odometer reading', dataSchema: { fields: [{ name: 'odometer', type: 'number', unit: 'mi' }] } }] },
+				{
+					title: 'Fit the belt',
+					dependsOn: [1],
+					strictSequence: true,
+					steps: [
+						{ title: 'Route the belt over every pulley' },
+						{ title: 'Torque the three bolts to 38 N·m', callouts: [{ kind: 'caution', text: 'Start every bolt by hand.' }], kit: [{ partId: bolt.id, quantity: '3', into: 'car' }], requiresSignoff: true }
+					]
+				},
+				{ title: 'Bolt head rounded', isContingency: true, steps: [{ title: 'Drill out the bolt' }] }
+			]
+		});
+		expect(r.status).toBe(200);
+		expect(r.json).toMatchObject({ stepCount: 7, stepKitCount: 1 });
+		const d = await s.draft(r.json.procedure.id);
+		expect(d.map((x) => x.number)).toEqual(['1', '1.1', '2', '2.1', '2.2', 'C901', 'C901.1']);
+		const byNumber = Object.fromEntries(d.map((x) => [x.number, x]));
+		expect(byNumber['1'].units[0]).toMatchObject({ key: 'car', partId: car.id });
+		expect(byNumber['1.1'].dataSchema.fields[0]).toMatchObject({ name: 'odometer', unit: 'mi' });
+		expect(byNumber['2']).toMatchObject({ dependsOn: [byNumber['1'].id], strictSequence: true });
+		expect(byNumber['2.2'].kit[0]).toMatchObject({ partId: bolt.id, quantity: '3', into: 'car' });
+		expect(byNumber['2.2'].callouts).toEqual([{ kind: 'caution', text: 'Start every bolt by hand.' }]);
+		expect(byNumber['2.2'].signoffs.map((x: any) => x.label)).toEqual(['Primary buyoff', 'Secondary buyoff']);
+		expect(byNumber['C901']).toMatchObject({ isContingency: true, title: 'Bolt head rounded' });
+	});
+
+	test('a build refused part way leaves nothing behind', async () => {
+		const s = await setup();
+		const body = (extra: object) => ({ projectId: s.proj.id, name: 'Bad', steps: [{ title: 'One', steps: [{ title: 'a' }] }, { title: 'Two', ...extra }] });
+		expect((await s.call('POST', '/procedures/build', body({ dependsOn: [5] }))).json.error).toBe('dependency_foreign');
+		expect((await s.call('POST', '/procedures/build', body({ steps: [{ title: 'b', kit: [{ partId: 999, quantity: '1' }] }] }))).status).toBe(404);
+		expect((await s.ok('GET', '/procedures')).total).toBe(0);
+	});
+
+	test('the guide tells an agent how to write a procedure and which unit codes exist', async () => {
+		const s = await setup();
+		const g = await s.ok('GET', '/procedures/guide');
+		expect(g.guide).toContain('A sub-step is one action');
+		expect(g.units.map((u: any) => u.code)).toEqual(expect.arrayContaining(['mm', 'psi']));
+	});
+
 	test('build checks every part and workcenter before it writes anything', async () => {
 		const s = await setup();
 		const r = await s.call('POST', '/procedures/build', { projectId: s.proj.id, name: 'Bad', steps: [{ title: 'x', kit: [{ partId: 999, quantity: '1' }] }] });

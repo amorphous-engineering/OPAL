@@ -4,10 +4,10 @@ import {
 	type ProcedureDraft,
 	type ProcedureType,
 	type zProcedure,
+	type zProcedureBuild,
 	conflict,
 	notFound,
-	parseQty,
-	type CalloutKind
+	parseQty
 } from '@opal/shared';
 import { and, eq, inArray, like, or, sql } from 'drizzle-orm';
 import type { z } from 'zod';
@@ -29,9 +29,9 @@ import { nextDesignator } from '../designators.ts';
 import { detachAll } from '../platform/attachments.ts';
 import { type ProcedureRow, draftRow, presentDraft, procedureRow, stepRows } from './draft.ts';
 import { buildSnapshot, snapshotsEquivalent } from './snapshot.ts';
-import { checkWorkcenter, copyAttachment, copyStepContent, invalid, normalizeCallouts, removeStepDeep } from './steps.ts';
-import { writeSignoffs } from './signoffs.ts';
-import { canonicalRoleName, checkRoleScope } from '../org/roles.ts';
+import { addStep, copyAttachment, copyStepContent, invalid, removeStepDeep, setDependencies } from './steps.ts';
+import { addKit } from './kit.ts';
+import { checkRoleScope } from '../org/roles.ts';
 
 export type ProcedureOut = z.output<typeof zProcedure>;
 
@@ -347,78 +347,55 @@ function copyImagesOnly(ctx: Ctx, from: number, to: number) {
 
 // ------------------------------------------------------------------- build
 
-interface BuildInput {
-	projectId: number;
-	name: string;
-	description?: string | null;
-	procedureType: ProcedureType;
-	steps: {
-		title: string;
-		instructions?: string | null;
-		requiredRole?: string | null;
-		requiresSignoff?: boolean;
-		signoffs?: { label?: string; role?: string | null }[] | null;
-		performer?: string | null;
-		callouts?: { kind: CalloutKind; text: string }[] | null;
-		strictSequence?: boolean;
-		estimatedDurationMinutes?: number | null;
-		workcenterId?: number | null;
-		kit?: { partId: number; quantity: string; usage: 'consume' | 'tooling'; notes?: string | null }[];
-	}[];
-	kit: { partId: number; quantity: string }[];
-	outputs: { partId: number; quantity: string }[];
-}
+type BuildInput = z.output<typeof zProcedureBuild>;
 
-/** A whole procedure in one call. Everything referenced is checked before anything is written. */
+/**
+ * A whole procedure in one call: OPs, their sub-steps, step kits, dependencies, kit and outputs.
+ * Steps go in through the same services as one step at a time, so the same rules hold. The
+ * operation's transaction undoes everything when any part is refused.
+ */
 export function build(ctx: Ctx, input: BuildInput) {
-	const partIds = new Set<number>([
-		...input.kit.map((k) => k.partId),
-		...input.outputs.map((o) => o.partId),
-		...input.steps.flatMap((s) => (s.kit ?? []).map((k) => k.partId))
-	]);
+	const partIds = new Set<number>([...input.kit.map((k) => k.partId), ...input.outputs.map((o) => o.partId)]);
 	if (partIds.size) {
 		const found = new Set(ctx.db.select({ id: part.id }).from(part).where(inArray(part.id, [...partIds])).all().map((p) => p.id));
 		for (const id of partIds) if (!found.has(id)) throw notFound(`Part ${id}`);
 	}
-	for (const s of input.steps) checkWorkcenter(ctx.db, s.workcenterId);
 	const seenKit = new Set<number>();
 	for (const k of input.kit) {
 		if (seenKit.has(k.partId)) throw conflict('duplicate', `Part ${k.partId} twice in the kit`);
 		seenKit.add(k.partId);
 		if (parseQty(k.quantity) <= 0) throw invalid('invalid_input', 'Quantity must be above zero');
 	}
-	requireOpenProject(ctx.db, input.projectId);
-	const row = insert(ctx, procedure, {
-		templateNumber: nextDesignator(ctx, 'T'),
-		projectId: input.projectId,
-		name: input.name,
-		description: input.description ?? null,
-		procedureType: input.procedureType,
-		status: 'draft'
-	});
+	const row = procedureRow(ctx.db, create(ctx, input).id);
+
+	let stepCount = 0;
 	let stepKitCount = 0;
-	input.steps.forEach((s, position) => {
-		const step = insert(ctx, procedureStep, {
-			procedureId: row.id,
-			parentStepId: null,
-			isContingency: false,
-			position,
-			title: s.title,
-			instructions: s.instructions ?? null,
-			signoffs: writeSignoffs(ctx.db, null, false, s, input.projectId) ?? null,
-			performer: canonicalRoleName(ctx.db, s.performer, input.projectId),
-			estimatedDurationMinutes: s.estimatedDurationMinutes ?? null,
-			callouts: normalizeCallouts(s.callouts),
-			strictSequence: s.strictSequence ?? false,
-			workcenterId: s.workcenterId ?? null
-		});
-		const seen = new Set<number>();
-		for (const k of s.kit ?? []) {
-			if (seen.has(k.partId)) throw conflict('duplicate', `Part ${k.partId} twice in step ${position + 1}`);
-			seen.add(k.partId);
-			if (parseQty(k.quantity) <= 0) throw invalid('invalid_input', 'Quantity must be above zero');
-			insert(ctx, kitItem, { stepId: step.id, partId: k.partId, quantity: parseQty(k.quantity), usage: k.usage, notes: k.notes ?? null });
+	const addKitLines = (stepId: number, lines: BuildInput['steps'][number]['kit']) => {
+		for (const k of lines ?? []) {
+			addKit(ctx, { procedureId: row.id, stepId }, k);
 			stepKitCount++;
+		}
+	};
+	// Every OP first, with its unit slots, so a kit line of any step can install into any slot.
+	const ops = input.steps.map(({ steps: _subs, kit: _kit, dependsOn: _deps, ...fields }) => {
+		stepCount++;
+		return addStep(ctx, { id: row.id, ...fields });
+	});
+	input.steps.forEach((o, i) => {
+		const op = ops[i]!;
+		addKitLines(op.id, o.kit);
+		for (const { kit, ...fields } of o.steps) {
+			const sub = addStep(ctx, { id: row.id, parentId: op.id, isContingency: false, ...fields });
+			stepCount++;
+			addKitLines(sub.id, kit);
+		}
+		if (o.dependsOn?.length) {
+			const dependsOn = o.dependsOn.map((n) => {
+				const target = ops[n - 1];
+				if (!target) throw invalid('dependency_foreign', `OP ${i + 1} depends on OP ${n}, which is not in the list`);
+				return target.id;
+			});
+			setDependencies(ctx, row.id, op.id, dependsOn);
 		}
 	});
 	for (const k of input.kit) {
@@ -430,7 +407,7 @@ export function build(ctx: Ctx, input: BuildInput) {
 	}
 	return {
 		procedure: presentProcedure(ctx, procedureRow(ctx.db, row.id)),
-		stepCount: input.steps.length,
+		stepCount,
 		stepKitCount,
 		kitCount: input.kit.length,
 		outputCount: input.outputs.length

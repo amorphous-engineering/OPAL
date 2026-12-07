@@ -70,6 +70,27 @@ describe('mcp', () => {
 		await client.close();
 	});
 
+	test('a client is sent to the procedure guide on connect, and step fields say how to fill them in', async () => {
+		const app = createApp({ db: await openTestDb(), resolveActor: () => token });
+		const { client, connected } = connect(app);
+		await connected;
+		expect(client.getInstructions()).toContain('procedures_guide');
+		const { tools } = await client.listTools();
+		const props = (name: string) =>
+			(tools.find((t) => t.name === name)!.inputSchema.properties ?? {}) as Record<string, { description?: string }>;
+		for (const tool of ['procedures_steps_add', 'procedures_steps_update']) {
+			expect(props(tool).title!.description).toContain('imperative');
+			expect(props(tool).instructions!.description).toContain('one row with a tick');
+			expect(props(tool).dataSchema!.description).toContain('no yes or no field');
+		}
+		// The one-call builder takes sub-steps under each OP, and says what they are.
+		const build = JSON.stringify(tools.find((t) => t.name === 'procedures_build')!.inputSchema);
+		expect(build).toContain('one action each');
+		const guide = await client.callTool({ name: 'procedures_guide', arguments: {} });
+		expect(JSON.parse(text(guide)).guide).toContain('Writing a procedure');
+		await client.close();
+	});
+
 	test('the variant operation is an MCP tool', async () => {
 		const app = createApp({ db: await openTestDb(), resolveActor: () => token });
 		const { client, connected } = connect(app);
