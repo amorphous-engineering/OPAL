@@ -110,7 +110,10 @@ export async function runOp<C extends OpContract>(
 	checkAccess(db, contract, actor);
 	const codec = numbersFor(db);
 	try {
-		return displayOutput(await execute(impl, db, actor, canonicalInput(rawInput, codec), actorNow, http), codec);
+		const out = await execute(impl, db, actor, canonicalInput(rawInput, codec), actorNow, http);
+		// A CSV file is one string, where a typed lot and a stored number look alike. Its writer
+		// shows the numbers row by row.
+		return contract.produces === 'text/csv' ? out : displayOutput(out, codec);
 	} catch (e) {
 		// An error message may name a record by its stored number.
 		if (e instanceof OpalError) {

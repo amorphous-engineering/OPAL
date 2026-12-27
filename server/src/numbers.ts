@@ -1,7 +1,7 @@
 /**
  * The API boundary for sequence numbers (see `designators.ts` in shared). Inputs that name a
  * record by its number are turned into the stored form; every output string has stored
- * numbers turned into the display width.
+ * numbers turned into the display width, except the identifiers that other parties give.
  */
 import type { NumberCodec } from '@opal/shared';
 
@@ -31,11 +31,36 @@ export function canonicalInput(value: unknown, codec: NumberCodec): unknown {
 	);
 }
 
+/**
+ * Output fields whose whole value a person copies from outside: a label, a quotation, a phone. It
+ * can look like a stored number (`PO-0012345678`, or `0000123456` under a format of `{sequence}`),
+ * and an edit form would save the shorter text.
+ */
+const TYPED_KEYS = new Set([
+	'externalPn',
+	'partExternalPn',
+	'componentExternalPn',
+	'vendorPn',
+	'supplierReference',
+	'serialNumber',
+	'serial',
+	'phone'
+]);
+/** Typed too, but the lot of a built unit is its work order. */
+const LOT_KEYS = new Set(['lotNumber', 'fromLot', 'toLot']);
+const WORK_ORDER_LOT = /^WO-\d+/;
+
+const asTyped = (key: string, v: unknown) =>
+	typeof v === 'string' && (TYPED_KEYS.has(key) || (LOT_KEYS.has(key) && !WORK_ORDER_LOT.test(v)));
+
 export function displayOutput<T>(value: T, codec: NumberCodec): T {
 	if (typeof value === 'string') return codec.display(value) as T;
 	if (Array.isArray(value)) return value.map((v) => displayOutput(v, codec)) as T;
 	if (!value || typeof value !== 'object' || value.constructor !== Object) return value;
 	const out: Record<string, unknown> = {};
-	for (const [k, v] of Object.entries(value)) out[k] = displayOutput(v, codec);
+	// A correction row names its field and holds the two values as `old` and `new`.
+	const field = (value as Record<string, unknown>).field;
+	const keyOf = (k: string) => (typeof field === 'string' && (k === 'old' || k === 'new') ? field : k);
+	for (const [k, v] of Object.entries(value)) out[k] = asTyped(keyOf(k), v) ? v : displayOutput(v, codec);
 	return out as T;
 }

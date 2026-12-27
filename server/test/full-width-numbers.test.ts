@@ -9,6 +9,7 @@ import { importLegacy, openSchemaImportDb } from '../src/import/index.ts';
 import { openSchemaDb } from '../src/db/dev-schema.ts';
 import { storeNumbersAtFullWidth } from '../src/db/full-width-numbers.ts';
 import { canonicalInput } from '../src/numbers.ts';
+import { setup as shopSetup } from './execution/helpers.ts';
 import { GOOD } from './requirements/helpers.ts';
 import { setup as riskSetup } from './risks/helpers.ts';
 
@@ -220,6 +221,73 @@ describe('numbers leaving the server', () => {
 		expect(sql(w.db, 'SELECT opal_number AS v FROM stock_record')[0].v).toBe('OPAL-0000000001');
 		// A number typed without padding finds the record at the new width.
 		expect(JSON.stringify((await w.call('GET', '/executions?q=WO-1')).body)).toContain('WO-000001');
+	});
+});
+
+describe('identifiers from outside', () => {
+	test('a lot, serial, supplier number or phone that looks like a stored number comes back as typed', async () => {
+		const t = await shopSetup();
+		await t.ok('POST', '/settings/organization', { ...ORG, partNumbering: { ...ORG.partNumbering, prefix: '', format: '{sequence}' } });
+		const p = await t.ok('POST', '/parts', { name: 'O-ring', tier: 1, trackingType: 'bulk', externalPn: '0000004711' });
+		expect({ internalPn: p.internalPn, externalPn: p.externalPn }).toEqual({ internalPn: '0001', externalPn: '0000004711' });
+		await t.ok('POST', `/parts/${p.id}/activate`, { cause: 'test' });
+		const lot = await t.stock(p.id, '5', 'A1', { lotNumber: '0000123456' });
+		expect(lot.lotNumber).toBe('0000123456');
+		const u = await t.ok('POST', '/parts', { name: 'Valve', tier: 1, trackingType: 'serialized' });
+		await t.ok('POST', `/parts/${u.id}/activate`, { cause: 'test' });
+		expect((await t.stock(u.id, '1', 'A1', { serialNumber: '0000000815' })).serialNumber).toBe('0000000815');
+		const po = await t.ok('POST', '/purchases', { supplierName: 'Acme', supplierReference: 'PO-0012345678' });
+		expect(po.supplierReference).toBe('PO-0012345678');
+		expect((await t.ok('PATCH', `/users/${t.ben.id}`, { phone: '0412345678' })).phone).toBe('0412345678');
+	});
+
+	/** A shop whose part numbers are the bare sequence, so that every ten-digit text can be a number. */
+	async function bareSequence() {
+		const t = await shopSetup();
+		await t.ok('POST', '/settings/organization', { ...ORG, partNumbering: { ...ORG.partNumbering, prefix: '', format: '{sequence}' } });
+		const p = await t.ok('POST', '/parts', { name: 'O-ring', tier: 1, trackingType: 'bulk', externalPn: '0000004711' });
+		await t.ok('POST', `/parts/${p.id}/activate`, { cause: 'test' });
+		return { ...t, part: p };
+	}
+
+	test('an edit of a catalog entry keeps the supplier part number as typed', async () => {
+		const t = await bareSequence();
+		const supplier = await t.ok('POST', '/suppliers', { name: 'Acme' });
+		const path = `/suppliers/${supplier.id}/parts`;
+		expect((await t.ok('POST', path, { partId: t.part.id, vendorPn: '0000004712' })).vendorPn).toBe('0000004712');
+		const [entry] = await t.ok('GET', path);
+		await t.ok('PATCH', `${path}/${entry.id}`, { vendorPn: entry.vendorPn, notes: 'Bag of 100' });
+		expect(sql(t.db, 'SELECT vendor_pn AS v FROM supplier_part')).toEqual([{ v: '0000004712' }]);
+	});
+
+	test('stock, a parts list and the ledger show the supplier part number and the lot as typed', async () => {
+		const t = await bareSequence();
+		const lot = await t.stock(t.part.id, '5', 'A1', { lotNumber: '0000123456' });
+		expect((await t.ok('GET', '/inventory')).items[0]).toMatchObject({ partInternalPn: '0001', partExternalPn: '0000004711' });
+		const seal = await t.ok('POST', '/parts', { name: 'Seal kit', tier: 1, trackingType: 'bulk' });
+		const line = await t.ok('POST', `/parts/${seal.id}/bom`, { componentId: t.part.id, quantity: '1' });
+		expect(line.componentExternalPn).toBe('0000004711');
+		await t.ok('POST', `/inventory/${lot.id}/correct`, { lotNumber: '0000123457', reason: 'Label misread' });
+		const detail = await t.ok('GET', `/inventory/opal/${lot.opalNumber}/detail`);
+		expect(detail.corrections[0]).toMatchObject({ old: '0000123456', new: '0000123457' });
+		await t.ok('POST', '/inventory/transfer', { sourceId: lot.id, targetLocation: 'B2', quantity: '5' });
+		const ledger = await t.ok('GET', `/inventory/opal/${lot.opalNumber}/history`);
+		expect(ledger.at(-1)).toMatchObject({ fromLot: '0000123457', toLot: '0000123457' });
+	});
+
+	test('a CSV file shows OPAL and part numbers at the display width and typed identifiers as typed', async () => {
+		const t = await bareSequence();
+		await t.stock(t.part.id, '5', 'A1', { lotNumber: '0000123456' });
+		const cells = async (path: string) => (await (await t.app.request(`/api${path}`)).text()).split(/\r?\n/)[1]!.split(',');
+		expect((await cells('/reports/inventory/csv')).slice(0, 7)).toEqual(['OPAL-0001', '0001', '0000004711', 'O-ring', '5', 'A1', '0000123456']);
+		expect((await cells('/reports/parts/csv')).slice(0, 2)).toEqual(['0001', '0000004711']);
+	});
+
+	test('the lot of a built unit is its work order number, at the display width', async () => {
+		const w = await world();
+		sql(w.db, "UPDATE stock_record SET lot_number = 'WO-0000000004', source_type = 'production'");
+		expect((await w.call('GET', '/inventory')).body.items[0].lotNumber).toBe('WO-0004');
+		expect((await text(w, '/reports/inventory/csv')).text).toContain(',WO-0004,');
 	});
 });
 
