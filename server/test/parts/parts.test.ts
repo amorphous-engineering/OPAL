@@ -112,6 +112,25 @@ describe('part create', () => {
 		expect(Object.keys(bad.json.fields).sort()).toEqual(['metadata.batch', 'metadata.finish', 'metadata.mass_g']);
 	});
 
+	test('a required custom field cannot be cleared by sending no metadata at all, on a part or a variant', async () => {
+		const { api, create, configureProject } = await setup();
+		configureProject({
+			tiers: [{ level: 1, name: 'T', code: 'T' }],
+			part_numbering: { prefix: 'OP', separator: '-', sequence_digits: 4, format: '{prefix}{sep}{tier_code}{sep}{sequence}{sep}{variant}' },
+			custom_fields: { batch: { type: 'text', required: true } }
+		});
+		const p = await create({ name: 'A', metadata: { batch: 'b1' } });
+		for (const [method, path] of [
+			['PATCH', `/parts/${p.id}`],
+			['POST', `/parts/${p.id}/variants`]
+		] as const) {
+			const res = await api(method, path, { metadata: null });
+			expect(res.status).toBe(422);
+			expect(Object.keys(res.json.fields)).toEqual(['metadata.batch']);
+		}
+		expect((await api('GET', `/parts/${p.id}`)).json.metadata).toEqual({ batch: 'b1' });
+	});
+
 	test('the part schema carries tiers, categories, custom fields and the numbering format', async () => {
 		const { api, create, configureProject } = await setup();
 		configureProject({

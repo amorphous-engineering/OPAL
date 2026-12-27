@@ -381,7 +381,7 @@ export function updatePart(ctx: Ctx, input: z.output<typeof zPartUpdate>): Part 
 	if (input.lotRule !== undefined) patch.lotRule = input.lotRule;
 	if (input.calibrationIntervalDays !== undefined) patch.calibrationIntervalDays = input.calibrationIntervalDays;
 	if (input.metadata !== undefined) {
-		patch.metadata = input.metadata === null ? null : validateMetadata(ctx.db, input.metadata, { requireAll: true });
+		patch.metadata = validateMetadata(ctx.db, input.metadata, { requireAll: true });
 	}
 	if (Object.keys(patch).length === 0) return present(ctx, row);
 	return present(ctx, update(ctx, part, row.id, patch));
@@ -514,9 +514,7 @@ export function createVariant(ctx: Ctx, input: z.output<typeof zVariantCreate>):
 		metadata:
 			input.metadata === undefined
 				? (src.metadata ?? null)
-				: input.metadata === null
-					? null
-					: validateMetadata(ctx.db, input.metadata, { requireAll: true }),
+				: validateMetadata(ctx.db, input.metadata, { requireAll: true }),
 		state: 'draft'
 	});
 	if (input.bom === 'source') {
