@@ -84,12 +84,13 @@
 	$effect(() => {
 		const q = query.trim();
 		clearTimeout(timer);
+		// Before the return: an emptied box also makes the reply in flight stale.
+		const mine = ++seq;
 		if (q.length < 2) {
 			results = [];
 			searching = false;
 			return;
 		}
-		const mine = ++seq;
 		searching = true;
 		timer = setTimeout(async () => {
 			try {
