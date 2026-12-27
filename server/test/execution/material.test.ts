@@ -122,6 +122,34 @@ describe('kit and consumption', () => {
 		expect(d.kit.items).toHaveLength(2);
 	});
 
+	test('a contingency OP asks for its parts only once somebody works on it', async () => {
+		const t = await setup();
+		const screw = await t.bulk('Screw');
+		const p = await t.proc('Kitted');
+		await t.step(p.id, 'A');
+		const c = await t.step(p.id, 'Rework', { isContingency: true });
+		for (const title of ['Strip', 'Refit']) {
+			const s = await t.step(p.id, title, { parentId: c.id });
+			await t.ok('POST', `/procedures/${p.id}/steps/${s.id}/kit`, { partId: screw.id, quantity: '4' });
+		}
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const required = async (id: number) => (await t.ok('GET', `/executions/${id}/bom`)).kitItems.map((k: any) => k.qtyRequired);
+
+		const unused = await t.cut(p.id);
+		await t.complete(unused.id, '1');
+		expect((await t.get(unused.id)).status).toBe('completed');
+		expect(await required(unused.id)).toEqual([]);
+
+		// Both steps count once one of them is worked on, by a completed step or by material.
+		const worked = await t.cut(p.id);
+		expect((await t.complete(worked.id, 'C901.1')).status).toBe(200);
+		expect(await required(worked.id)).toEqual(['8']);
+		const drawn = await t.cut(p.id);
+		const stock = await t.stock(screw.id, '9');
+		await t.ok('POST', `/executions/${drawn.id}/steps/${await t.stepOf(drawn.id, 'C901.1')}/consume`, { items: [{ stockId: stock.id, quantity: '4' }] });
+		expect(await required(drawn.id)).toEqual(['8']);
+	});
+
 	test('the document hides material when there is none', async () => {
 		const t = await setup();
 		const e = await t.cut(await t.published(['A']));

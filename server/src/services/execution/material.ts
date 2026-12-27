@@ -315,9 +315,17 @@ export function struckLines(m: Model): Map<string, Row> {
 	return out;
 }
 
+/** Contingency OPs somebody worked on: a step of theirs is done, or material went out at one. */
+function enteredContingencies(m: Model, consumed: DocConsumption[]): Set<number> {
+	const at = new Set(consumed.map((c) => c.stepId));
+	const worked = m.rows.filter((r) => at.has(r.id) || r.se.status === 'completed' || r.se.status === 'awaiting_signoff');
+	return new Set(worked.map((r) => opRowOf(m, r)).filter((op) => op.isContingency).map((op) => op.id));
+}
+
 /**
  * The kit against what was consumed. Expected is the procedure kit and every consumed step kit
- * line, released redline steps included, less the lines a released redline replaced. A replaced
+ * line, released redline steps included, less the lines a released redline replaced. A contingency
+ * OP asks for its parts only once somebody works on it. A replaced
  * line is listed apart with what was consumed at its step before the redline, so that consumption
  * is neither counted against the new plan nor reported as unplanned. A unit put back on the shelf
  * was not used up.
@@ -337,16 +345,18 @@ export function reconcile(db: Db, m: Model) {
 		}
 		consumed.set(c.partId, (consumed.get(c.partId) ?? 0) + parseQty(c.quantity));
 	}
+	const entered = enteredContingencies(m, rows);
 	const expected = new Map<number, number>();
 	const addedBy = new Map<number, string>();
 	const add = (partId: number, qty: string) => expected.set(partId, (expected.get(partId) ?? 0) + parseQty(qty));
 	for (const k of m.snapshot.kit) if (!struck.has(`null:${k.partId}`)) add(k.partId, k.quantity);
 	for (const r of m.rows) {
-		if (r.draft) continue;
+		const op = opRowOf(m, r);
+		if (r.draft || (op.isContingency && !entered.has(op.id))) continue;
 		for (const k of r.kit) {
 			if (k.usage !== 'consume' || struck.has(`${r.id}:${k.partId}`)) continue;
 			add(k.partId, k.quantity);
-			if (r.adhoc && !addedBy.has(k.partId)) addedBy.set(k.partId, opRowOf(m, r).number);
+			if (r.adhoc && !addedBy.has(k.partId)) addedBy.set(k.partId, op.number);
 		}
 	}
 	const struckRows = [...struck].map(([key, op]) => {
