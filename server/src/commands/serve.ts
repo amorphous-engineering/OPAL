@@ -96,25 +96,28 @@ export async function serve(args: string[]): Promise<void> {
 	} catch (e) {
 		const legacy = join(dataDir(), 'opal.legacy.db');
 		console.error((e as Error).message);
-		if (existsSync(legacy)) console.error(`The database from before the import is ${legacy}. To go back to it, stop OPAL, move opal.db away, and rename that file to opal.db.`);
+		if (existsSync(legacy)) console.error(`The database from before the import is ${legacy}. To go back to it, stop OPAL, move opal.db, opal.db-wal and opal.db-shm away, and rename that file to opal.db.`);
 		process.exit(1);
 	}
 	startBlobSweeper(db, serialized, [versionHoldsBlob(db)]);
 	// The socket address, for session records when no proxy sets x-forwarded-for.
 	handle = (req, s) => app.fetch(req, { ip: s.requestIP(req)?.address ?? null, keepOpen: () => s.timeout(req, 0) });
 	server ??= listen();
-	if (pluginsEnabled()) {
-		const host = new PluginHost(db);
+	const host = pluginsEnabled() ? new PluginHost(db) : null;
+	if (host) {
 		setRuntime(host);
 		for (const row of db.select({ key: plugin.key }).from(plugin).where(eq(plugin.enabled, true)).all()) void host.start(row.key);
-		let quitting = false;
-		for (const sig of ['SIGINT', 'SIGTERM'] as const) {
-			process.on(sig, () => {
-				if (quitting) return;
-				quitting = true;
-				void host.stopAll().finally(() => process.exit(0));
-			});
-		}
+	}
+	let quitting = false;
+	for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+		process.on(sig, () => {
+			if (quitting) return;
+			quitting = true;
+			// Closing folds the write-ahead log into opal.db. Left behind, SQLite would replay it into
+			// whatever file someone puts in that place next.
+			const close = () => serialized(async () => db.$client.close());
+			void Promise.resolve(host?.stopAll()).then(close, close).finally(() => process.exit(0));
+		});
 	}
 	console.log(`OPAL listening on http://${hostname}:${port} (data: ${dataDir()})`);
 	// The compacting that follows the first sealing blocks the server, and on a large file that takes a
