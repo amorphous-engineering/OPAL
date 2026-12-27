@@ -3,11 +3,12 @@
  * Archived is terminal. A project that records reference is never deleted (there is no delete).
  */
 import { OpalError, type Project, type ProjectRef, notFound, now } from '@opal/shared';
-import { and, asc, eq, inArray, like, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { project } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
+import { textMatch } from '../platform/search.ts';
 
 type Row = typeof project.$inferSelect;
 
@@ -48,14 +49,13 @@ export function listProjects(
 	input: { cursor?: string; limit: number; state?: 'active' | 'archived'; search?: string }
 ) {
 	const after = input.cursor ? Number(input.cursor) : 0;
-	const term = input.search ? `%${input.search}%` : null;
 	const rows = ctx.db
 		.select()
 		.from(project)
 		.where(
 			and(
 				input.state ? eq(project.state, input.state) : undefined,
-				term ? or(like(project.name, term), like(project.code, term)) : undefined
+				textMatch(ctx.db, input.search, project.name, project.code)
 			)
 		)
 		.orderBy(asc(project.code))

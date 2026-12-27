@@ -39,6 +39,23 @@ describe('units', () => {
 		expect(unitFromText('bananas')).toBeUndefined();
 	});
 
+	test('the case of an SI prefix is read as written: milli and mega are never swapped', () => {
+		for (const [text, code] of [
+			['MΩ', 'megohm'], ['M\u2126', 'megohm'], ['MOhm', 'megohm'], ['Megohm', 'megohm'], ['mΩ', 'mohm'], ['mohm', 'mohm'],
+			['kohm', 'kohm'], ['ohms', 'ohm'], ['Ω', 'ohm'], ['mW', 'mw'], ['mw', 'mw'], ['MPa', 'mpa'], ['mpa', 'mpa'], ['MHz', 'mhz']
+		] as const) {
+			expect([text, unitFromText(text)]).toEqual([text, code]);
+		}
+		// Megawatts, megavolts, millipascals and millihertz are not in the list. MOHM can be either.
+		for (const text of ['MW', 'MV', 'MA', 'mPa', 'mHz', 'MOHM']) expect([text, unitFromText(text)]).toEqual([text, undefined]);
+	});
+
+	test('a label in capitals still names its unit', () => {
+		for (const [text, code] of [['MM', 'mm'], ['MIN', 'min'], ['Min', 'min'], ['MIL', 'mil'], ['MPH', 'mph'], ['MPA', 'mpa'], ['KG', 'kg'], ['NM', 'n_m']] as const) {
+			expect([text, unitFromText(text)]).toEqual([text, code]);
+		}
+	});
+
 	test('a stored unit shows its symbol, and old free text shows as is', () => {
 		expect(unitSymbol('in_lbf')).toBe('in·lbf');
 		expect(unitByCode('um')?.symbol).toBe('µm');
@@ -61,6 +78,7 @@ describe('specs', () => {
 		const tight: Spec = { kind: 'max', upper: '0.3' };
 		expect(specResult(tight, 0.1 + 0.2)).toBe('out_of_spec'); // 0.30000000000000004
 		expect(specResult(tight, '0.3')).toBe('in_spec');
+		expect(specResult(range, 1e21)).toBe('out_of_spec');
 		expect(specResult({ kind: 'min', lower: '0.00001' }, '0.000009')).toBe('out_of_spec');
 	});
 

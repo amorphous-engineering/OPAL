@@ -8,6 +8,19 @@ export interface MetaValues {
 	extra: string;
 }
 
+/** What a person changed, and nothing else, so it can go over values that changed meanwhile. */
+export interface MetaChanges {
+	text: Record<string, string>;
+	bool: Record<string, boolean>;
+	extra?: string;
+}
+
+export const withChanges = (v: MetaValues, c: MetaChanges): MetaValues => ({
+	text: { ...v.text, ...c.text },
+	bool: { ...v.bool, ...c.bool },
+	extra: c.extra ?? v.extra
+});
+
 /** Controls' values for `meta`; a missing key falls back to `fallback(field)` (the default on create). */
 export function metaValues(
 	fields: CustomFieldDef[],
@@ -29,10 +42,15 @@ export function metaValues(
 	};
 }
 
-/** The metadata object to send, or null for none. Throws with a message a person can act on. */
+/**
+ * The metadata object to send, or null for none. An empty checkbox is an answer, NO, where the
+ * field is required or the part already has a value in `stored`; anywhere else it is no answer.
+ * Throws with a message a person can act on.
+ */
 export function buildMetadata(
 	fields: CustomFieldDef[],
-	v: MetaValues
+	v: MetaValues,
+	stored: Record<string, unknown> | null = null
 ): Record<string, unknown> | null {
 	let meta: Record<string, unknown> = {};
 	if (v.extra.trim()) {
@@ -48,7 +66,8 @@ export function buildMetadata(
 	}
 	for (const f of fields) {
 		if (f.type === 'boolean') {
-			if (v.bool[f.key]) meta[f.key] = true;
+			const on = v.bool[f.key] ?? false;
+			if (on || f.required || typeof stored?.[f.key] === 'boolean') meta[f.key] = on;
 			continue;
 		}
 		const t = v.text[f.key];

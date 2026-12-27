@@ -1,6 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
 import { parseQty } from '@opal/shared';
-import { project, user } from '../../src/db/schema/index.ts';
+import { project, stockRecord, user } from '../../src/db/schema/index.ts';
 import { createApp } from '../../src/app.ts';
 import { update } from '../../src/write.ts';
 import { makePart, setup as baseSetup } from '../inventory/helpers.ts';
@@ -84,6 +85,16 @@ describe('overview', () => {
 		expect(o.purchases.items[0]).toMatchObject({ overdue: true, linesOpen: 1 });
 	});
 
+	test('a struck line is not an open line of an order that awaits receipt', async () => {
+		const s = await setup();
+		const po = await orderedPo(s, makePart(s.db).id, '3');
+		const other = await s.call('POST', `/purchases/${po.id}/lines`, { partId: makePart(s.db).id, qtyOrdered: '1' });
+		const open = async () => (await s.call('GET', '/overview')).body.purchases.items[0].linesOpen;
+		expect(await open()).toBe(2);
+		expect((await s.call('POST', `/purchases/${po.id}/lines/${other.body.id}/cancel`, { reason: 'r' })).status).toBe(200);
+		expect(await open()).toBe(1);
+	});
+
 	test('expired stock and overdue calibration need attention; stock expiring later is not flagged', async () => {
 		const s = await setup();
 		const p = makePart(s.db);
@@ -98,6 +109,32 @@ describe('overview', () => {
 		expect(kinds.filter((k: string) => k === 'expired').length).toBe(1);
 		expect(kinds.filter((k: string) => k === 'expiring').length).toBe(1);
 		expect(o.stockAttention.flagged).toBe(o.stockAttention.total - 1);
+	});
+
+	test('a tool that is overdue for calibration and expired counts once, as in the stock list', async () => {
+		const s = await setup();
+		const tool = makePart(s.db, { isTooling: true });
+		const [t] = receiveStock(s.ctx, { partId: tool.id, quantity: parseQty('1'), location: 'A', expirationDate: '2020-01-01' });
+		s.db.update(stockRecord).set({ calibrationDueAt: '2020-01-01T00:00:00.000Z' }).where(eq(stockRecord.id, t!.id)).run();
+		const o = (await s.call('GET', '/overview')).body.stockAttention;
+		expect(o).toMatchObject({ total: 1, flagged: 1 });
+		expect((await s.call('GET', '/inventory?attention=true')).body.total).toBe(o.total);
+	});
+
+	test('the overview and the stock record agree on what is expired in the evening west of UTC', async () => {
+		const zone = process.env.TZ;
+		process.env.TZ = 'America/Los_Angeles';
+		setSystemTime(new Date('2026-07-02T02:00:00Z')); // 19:00 on July 1 at the site
+		try {
+			const s = await setup();
+			const [r] = receiveStock(s.ctx, { partId: makePart(s.db).id, quantity: parseQty('1'), location: 'A', expirationDate: '2026-07-01' });
+			expect(r!.isExpired).toBe(false);
+			expect((await s.call('GET', '/overview')).body.stockAttention).toMatchObject({ items: [{ kind: 'expiring' }], flagged: 0 });
+		} finally {
+			setSystemTime();
+			if (zone === undefined) delete process.env.TZ;
+			else process.env.TZ = zone;
+		}
 	});
 
 	test('only open risks with a score above 12 are high', async () => {
@@ -215,6 +252,28 @@ describe('csv reports', () => {
 		expect(none.totalExecutions).toBe(0);
 		expect(none.avgDurationMinutes).toBeNull();
 		registerExecutionReport(real);
+	});
+
+	test('a window with a bare to date covers that whole day', async () => {
+		const s = await setup();
+		await s.call('POST', '/issues', { title: 'Raised today' });
+		const day = (await s.call('GET', '/issues')).body.items[0].createdAt.slice(0, 10);
+		const total = async (query: string) => (await s.call('GET', `/reports/analytics/issues?${query}`)).body.totalIssues;
+		expect(await total(`from=${day}&to=${day}`)).toBe(1);
+		expect(await total(`to=${day}T00:00:00.000Z`)).toBe(0);
+		const before = new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+		expect(await total(`to=${before}`)).toBe(0);
+		const row = (at: string) => ({
+			id: 1, procedure: 'P', version: 1, workOrder: 'WO-1', status: 'cut', priority: null,
+			createdAt: at, startedAt: null, completedAt: null, stepsCompleted: 0, stepsTotal: 1
+		});
+		const real = registerExecutionReport(() => [row('2026-01-01T23:59:59.999Z'), row('2026-01-02T00:00:00.000Z')]);
+		try {
+			const m = (await s.call('GET', '/reports/analytics/executions?from=2026-01-01&to=2026-01-01')).body;
+			expect(m.totalExecutions).toBe(1);
+		} finally {
+			registerExecutionReport(real);
+		}
 	});
 
 	test('issue metrics: open splits into advisory, undispositioned and dispositioned', async () => {

@@ -10,11 +10,11 @@ import {
 	formatQty,
 	notFound
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import type { Ctx } from '../../context.ts';
-import { part, purchaseLine, stockMove, stockRecord, user } from '../../db/schema/index.ts';
-import { update } from '../../write.ts';
+import { part, purchaseLine, stockMove, stockRecord, stockTestResult, user } from '../../db/schema/index.ts';
+import { insert, update } from '../../write.ts';
 import { balanceOf, invalid, writeMove } from './ledger.ts';
 import {
 	type MoveLinks,
@@ -22,11 +22,23 @@ import {
 	assertPartActive,
 	createStockRecord,
 	getStock,
+	lotFor,
 	partById,
 	recordById
 } from './records.ts';
 
 // ---- adjust and count ----
+
+/**
+ * An empty record takes no adjustment and no count. Its stock went somewhere the ledger names, such
+ * as into an assembly, or it holds the number of an output that finalize will book. Adding stock by
+ * hand would make a second copy.
+ */
+function requireOnHand(ctx: Ctx, rec: StockRow): void {
+	if (balanceOf(ctx, rec.id) === 0) {
+		throw conflict('empty_record', `${rec.opalNumber} has nothing on hand: it takes no adjustment and no count`);
+	}
+}
 
 export function adjustStock(
 	ctx: Ctx,
@@ -43,6 +55,7 @@ export function adjustStock(
 	}
 	// A scrap destroys stock: the why goes on the ledger.
 	if (reason === 'scrap' && !input.notes?.trim()) throw invalid('notes', 'Give a reason for the scrap');
+	requireOnHand(ctx, rec);
 	writeMove(ctx, {
 		stockId: rec.id,
 		kind: reason === 'cycle_count' ? 'count' : 'adjust',
@@ -63,9 +76,10 @@ export function countStock(
 	if (input.counted < 0) {
 		throw invalid('countedQuantity', `Counted quantity cannot be negative (${formatQty(input.counted)})`);
 	}
-	if (p.trackingType === 'serialized' && input.counted > QTY_SCALE) {
-		throw invalid('countedQuantity', 'A serialized unit cannot have a quantity above 1');
+	if (p.trackingType === 'serialized' && input.counted !== 0 && input.counted !== QTY_SCALE) {
+		throw invalid('countedQuantity', 'A serialized unit counts 0 or 1');
 	}
+	requireOnHand(ctx, rec);
 	writeMove(ctx, {
 		stockId: rec.id,
 		kind: 'count',
@@ -77,14 +91,29 @@ export function countStock(
 
 // ---- transfer ----
 
+/** The test results of a record that count toward its status, in the order given. */
+function countedResults(ctx: Ctx, stockId: number) {
+	return ctx.db
+		.select()
+		.from(stockTestResult)
+		.where(and(eq(stockTestResult.stockId, stockId), isNull(stockTestResult.struckAt)))
+		.orderBy(stockTestResult.id)
+		.all();
+}
+
+const resultsKey = (ctx: Ctx, stockId: number) =>
+	JSON.stringify(countedResults(ctx, stockId).map((r) => JSON.stringify([r.templateId, r.testName, r.result, r.value])).sort());
+
 /**
  * Move stock to another location. A record with no lot may take one here, which fills in a blank. A
  * record with a lot keeps it: changing a lot is a correction, with a person and a reason.
  *
- * - The target is the stock already there for this part, location and lot (never for a
- *   serialized unit). The two records exchange the quantity in two paired moves.
+ * - The target is the stock already there for this part, location, lot, expiry, calibration
+ *   and test results (never for a serialized unit). The two records exchange the quantity in two
+ *   paired moves.
  * - Else a whole move relocates the record. It keeps its OPAL number. One zero move records it.
- * - Else a partial move creates a record with a new OPAL number. A serialized unit is not split.
+ * - Else a partial move creates a record with a new OPAL number and what the source says of its
+ *   material. A serialized unit is not split.
  */
 export function transferStock(
 	ctx: Ctx,
@@ -108,7 +137,7 @@ export function transferStock(
 		);
 	}
 	const targetLocation = input.targetLocation.trim();
-	const targetLot = input.targetLotNumber?.trim() || source.lotNumber;
+	const targetLot = lotFor(ctx, input.targetLotNumber, source.lotNumber) ?? source.lotNumber;
 	if (source.lotNumber !== null && targetLot !== source.lotNumber) {
 		throw conflict(
 			'lot_locked',
@@ -129,11 +158,15 @@ export function transferStock(
 						eq(stockRecord.partId, source.partId),
 						eq(stockRecord.location, targetLocation),
 						targetLot === null ? sql`${stockRecord.lotNumber} IS NULL` : eq(stockRecord.lotNumber, targetLot),
+						sql`${stockRecord.expirationDate} IS ${source.expirationDate}`,
+						sql`${stockRecord.lastCalibratedAt} IS ${source.lastCalibratedAt}`,
+						sql`${stockRecord.calibrationDueAt} IS ${source.calibrationDueAt}`,
 						sql`${stockRecord.id} != ${source.id}`
 					)
 				)
 				.orderBy(stockRecord.id)
-				.get();
+				.all()
+				.find((r) => resultsKey(ctx, r.id) === resultsKey(ctx, source.id));
 
 	const trail = {
 		fromLocation: source.location,
@@ -158,8 +191,24 @@ export function transferStock(
 			location: targetLocation,
 			lotNumber: targetLot,
 			expirationDate: source.expirationDate,
+			lastCalibratedAt: source.lastCalibratedAt,
+			calibrationDueAt: source.calibrationDueAt,
 			sourceType: 'transfer'
 		});
+		// The results describe the material, so they go with it. From here each record is tested,
+		// and a result struck, on its own.
+		for (const r of countedResults(ctx, source.id)) {
+			insert(ctx, stockTestResult, {
+				stockId: target.id,
+				templateId: r.templateId,
+				testName: r.testName,
+				result: r.result,
+				value: r.value,
+				notes: r.notes,
+				testedAt: r.testedAt,
+				testedById: r.testedById
+			});
+		}
 	}
 	const out = writeMove(ctx, { stockId: source.id, kind: 'transfer', qty: -qty, ...trail });
 	const inn = writeMove(ctx, {

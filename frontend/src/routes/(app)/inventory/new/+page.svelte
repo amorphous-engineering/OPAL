@@ -70,7 +70,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!part || missing.length) return;
+		if (busy || !part || missing.length) return;
 		busy = true;
 		error = null;
 		try {

@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { hashPassword } from '../../src/auth/tokens.ts';
+import { session } from '../../src/db/schema/index.ts';
 import { publish, subscribe, flushEvents, subscriberCount } from '../../src/services/platform/events.ts';
+import { HEARTBEAT_MS } from '../../src/services/platform/files.ts';
 import { resetPresence } from '../../src/services/platform/presence.ts';
+import { adminSession, harness, makeUser, signIn } from '../auth/helpers.ts';
 import { setup } from './helpers.ts';
 
 afterEach(resetPresence);
@@ -94,6 +99,51 @@ describe('events', () => {
 	});
 });
 
+describe('an open stream and the sign-in behind it', () => {
+	test('it ends once the session or the token has ended, and goes on for everyone else', async () => {
+		const h = await harness();
+		const admin = await adminSession(h);
+		const bob = makeUser(h, { username: 'bob', passwordHash: await hashPassword('bobs-password-1') });
+		const cookie = await signIn(h, 'bob', 'bobs-password-1');
+		const { token } = await (await h.call('POST', '/auth/tokens', { name: 'agent' }, { cookie })).json();
+		// Idle for over a minute, so an ordinary request would mark the session as seen.
+		const idle = new Date(Date.now() - 120_000).toISOString();
+		const adminRow = h.db.select().from(session).get()!;
+
+		const open = async (headers: Record<string, string>) => {
+			const res = await h.call('GET', '/events/stream', undefined, headers);
+			const reader = res.body!.getReader();
+			await reader.read();
+			let text = '';
+			let ended = false;
+			const reading = (async () => {
+				for (;;) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					text += new TextDecoder().decode(value);
+				}
+				ended = true;
+			})();
+			return { text: () => text, ended: () => ended, close: async () => (await reader.cancel(), await reading) };
+		};
+		const streams = [await open({ cookie }), await open({ authorization: `Bearer ${token}` }), await open({ cookie: admin })];
+		try {
+			expect((await h.call('DELETE', `/users/${bob.id}`, undefined, { cookie: admin })).status).toBe(200);
+			h.db.update(session).set({ lastSeenAt: idle }).where(eq(session.id, adminRow.id)).run();
+			await Bun.sleep(HEARTBEAT_MS + 1500);
+			expect(streams.map((s) => s.ended())).toEqual([true, true, false]);
+			publish({ type: 'user_activity', data: { activity: 'WO-0001' } });
+			await flushEvents();
+			await Bun.sleep(50);
+			expect(streams.map((s) => s.text().includes('user_activity'))).toEqual([false, false, true]);
+			// The open stream alone does not keep the session in use.
+			expect(h.db.select().from(session).where(eq(session.id, adminRow.id)).get()!.lastSeenAt).toBe(idle);
+		} finally {
+			for (const s of streams) await s.close();
+		}
+	}, 30_000);
+});
+
 describe('presence', () => {
 	test('a heartbeat puts the caller online with their activity', async () => {
 		const s = await setup();
@@ -168,4 +218,17 @@ test('events.stats counts connected stream clients, starting at zero', async () 
 	const res = await call('GET', '/events/stats');
 	expect(res.status).toBe(200);
 	expect(await res.json()).toEqual({ connectedClients: 0 });
+});
+
+test('a committed write publishes data_changed with its domain, while read-only POSTs do not', async () => {
+	const s = await setup();
+	await flushEvents();
+	const got: { type: string; data: Record<string, unknown> }[] = [];
+	const off = subscribe(null, (e) => got.push(e));
+	await s.call('POST', '/presence/heartbeat', { activity: 'Viewing' });
+	const res = await s.call('POST', '/notifications/read-all', {});
+	expect(res.status).toBe(200);
+	await flushEvents();
+	off();
+	expect(got.filter((e) => e.type === 'data_changed').map((e) => e.data)).toEqual([{ domain: 'notifications' }]);
 });

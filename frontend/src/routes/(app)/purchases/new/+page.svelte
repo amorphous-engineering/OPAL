@@ -68,13 +68,15 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = null;
 		const lines = rows
 			.filter((r) => r.part)
 			.map((r) => ({
 				partId: r.part!.id,
 				qtyOrdered: String(r.qty).trim(),
-				unitCost: String(r.cost).trim() === '' ? null : String(r.cost).trim(),
+				// A number input binds null once it is cleared.
+				unitCost: String(r.cost ?? '').trim() || null,
 				destination: r.destination.trim() || null
 			}));
 		if (rows.some((r) => r.part && !(Number(r.qty) > 0))) {

@@ -6,6 +6,7 @@ import { error } from '@sveltejs/kit';
 import { goto } from '$app/navigation';
 import { navigating, page } from '$app/state';
 import { contracts, createClient } from '@opal/shared';
+import { cachedGet, invalidatePath } from '#lib/cache.js';
 
 export class ApiError extends Error {
 	status: number;
@@ -71,12 +72,11 @@ function withQuery(path: string, query?: Query): string {
 
 type Fetch = typeof fetch;
 
-async function request<T>(
+async function rawRequest<T>(
 	fetchFn: Fetch,
 	method: string,
-	path: string,
-	body?: unknown,
-	query?: Query
+	fullPath: string,
+	body?: unknown
 ): Promise<T> {
 	const init: RequestInit = { method, credentials: 'same-origin', headers: {} };
 	if (body instanceof FormData) {
@@ -87,11 +87,11 @@ async function request<T>(
 	}
 	let res: Response;
 	try {
-		res = await fetchFn(withQuery(`/api${path}`, query), init);
+		res = await fetchFn(`/api${fullPath}`, init);
 	} catch {
 		throw new ApiError(503, 'Cannot reach the OPAL server');
 	}
-	if (res.status === 401 && !path.startsWith('/auth/')) {
+	if (res.status === 401 && !fullPath.startsWith('/auth/')) {
 		// Session ended: send the browser to sign in, then back here.
 		// A page load that 401s runs mid-navigation: the destination is the page to come back to.
 		// On the very first load neither exists yet, so fall back to the address bar.
@@ -111,9 +111,24 @@ async function request<T>(
 		}
 		throw new ApiError(res.status, detail);
 	}
+	if (method !== 'GET') invalidatePath(fullPath);
 	if (res.status === 204) return undefined as T;
 	const type = res.headers.get('content-type') ?? '';
 	return (type.includes('application/json') ? res.json() : res.text()) as Promise<T>;
+}
+
+async function request<T>(
+	fetchFn: Fetch,
+	method: string,
+	path: string,
+	body?: unknown,
+	query?: Query
+): Promise<T> {
+	const fullPath = withQuery(path, query);
+	if (method === 'GET') {
+		return cachedGet(fullPath, () => rawRequest<T>(fetchFn, method, fullPath));
+	}
+	return rawRequest<T>(fetchFn, method, fullPath, body);
 }
 
 function client(fetchFn: Fetch = (...a) => fetch(...a)) {

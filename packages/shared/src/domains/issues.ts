@@ -101,6 +101,8 @@ export const zRedlineOp = z.object({
 	status: z.string(),
 	/** False while the redline is a draft. */
 	released: z.boolean(),
+	/** Review waits on it: not finished, on a work order that still runs. */
+	open: z.boolean(),
 	/** Who finished it and when, once it is done. */
 	doneBy: z.string().nullable(),
 	doneAt: zTimestamp.nullable()
@@ -314,7 +316,7 @@ export const issues = {
 		method: 'PATCH',
 		path: '/issues/:id',
 		summary:
-			'Edit an issue. Closing needs the issue.approve gate. A signed disposition cannot be edited.',
+			'Edit an issue. The observation (title, description, should be, is and the like) and the project change only while it is pending. On a work order the project is that of the work order, so an issue in work can still take it, also in the edit that sets executionId. A signed disposition cannot be edited. In review, only a blank corrective action can still be filled in: return the issue to work for the rest. Closing needs the issue.approve gate.',
 		input: zIssueUpdate,
 		output: zIssue,
 		access: 'signed-in',
@@ -395,7 +397,7 @@ export const issues = {
 		method: 'POST',
 		path: '/issues/:id/containment',
 		summary:
-			'Change the containment scope. Widening is open to anyone while every held step stays held. Narrowing a hold, or any change that stops holding an unfinished step, releases it: that needs issue.disposition, a note and a signed-in person. containmentStepId: absent keeps, null clears.',
+			'Change the containment scope. Widening is open to anyone while every held step stays held. Narrowing a hold, or any change that stops holding an unfinished step, releases it: that needs issue.disposition, a note and a signed-in person. containmentStepId: absent keeps, null clears. Refused in review and once done.',
 		input: z.object({
 			id: zId,
 			containment: z.enum(CONTAINMENTS),

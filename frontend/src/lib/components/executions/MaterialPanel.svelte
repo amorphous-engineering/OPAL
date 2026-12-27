@@ -1,7 +1,9 @@
 <script lang="ts">
 	// Material in and out of the work order: kit against consumption, the consumption ledger
-	// with provenance, and the productions it yields. Every quantity carries its unit.
-	import { onMount } from 'svelte';
+	// with provenance, and the productions it yields. Every quantity carries its unit. CONSUME PARTS
+	// draws the procedure kit, and what a finished step still lacks, which it books at that step. A
+	// part planned at a step that is still open is listed here and drawn there.
+	import { untrack } from 'svelte';
 	import { opal } from '#lib/api.js';
 	import {
 		confirm,
@@ -14,8 +16,16 @@
 	import type { Column } from '#lib/components/opal/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
-	import { qtyUnit } from '#lib/format.js';
-	import { StockPicker, type DocConsumption } from '#lib/components/procedure-doc/index.js';
+	import { qtyLeft, qtyUnit } from '#lib/format.js';
+	import {
+		StockPicker,
+		stepKitLeft,
+		type DocConsumption,
+		type DocOp,
+		type DocStep,
+		type DocStepKitItem,
+		type StockOption
+	} from '#lib/components/procedure-doc/index.js';
 	import type { ExecutionStore } from '#lib/execution/store.svelte.js';
 	import type { KitRow, ProductionRow } from '#lib/execution/types.js';
 
@@ -24,25 +34,103 @@
 	const inst = $derived(doc.instance);
 	const canConsume = $derived(inst.status === 'in_work');
 
-	interface Availability {
-		items: {
-			part_id: number;
-			quantity_available: number;
-			uom: string | null;
-			available_locations: {
-				inventory_record_id: number;
-				opal_number: string | null;
-				location: string;
-				lot_number: string | null;
-				quantity: number;
-			}[];
-		}[];
-	}
-	let avail = $state<Availability | null>(null);
-	let pick = $state<Record<number, { record: string; qty: string }>>({});
+	/** Quantity on hand per part, for the parts the kit check covers. */
+	let onHand = $state<Record<number, number>>({});
+	/** Stock per part, oldest first. */
+	let stock = $state<Record<number, StockOption[]>>({});
+	/** What to draw per share. `need` is what the share still needed when the line was filled in. */
+	let pick = $state<Record<string, { record: string; qty: string; need: number }>>({});
 	let busy = $state(false);
 
-	const remaining = (k: KitRow) => Math.max(0, k.qty_required - k.qty_consumed);
+	const remaining = (k: KitRow) => qtyLeft(k.qty_required, [k.qty_consumed]);
+
+	// ---- where each part is drawn
+
+	/** A part this tab draws: the procedure kit's, or what a finished step still lacks. */
+	interface Share {
+		key: string;
+		part_id: number;
+		name: string;
+		uom: string | null;
+		need: number;
+		at?: { step: DocStep; line: DocStepKitItem; left: number };
+	}
+	const stepName = (s: DocStep) => `${s.is_op ? 'OP' : 'STEP'} ${s.number}`;
+	const isDone = (s: DocStep) => s.status === 'completed' || s.status === 'awaiting_signoff';
+	const slotUnit = (key: string) => store.actions.units?.named().find((u) => u.slot === key);
+	/** Draft redlines and contingency OPs nobody worked on ask for nothing. */
+	const asks = (o: DocOp) => {
+		if (o.redline) return !!o.redline.released_at;
+		return (
+			!o.step.is_contingency ||
+			[o.step, ...o.steps].some(
+				(s) => isDone(s) || s.consumptions.some((c) => c.usage_type !== 'tooling')
+			)
+		);
+	};
+	const shortLines = $derived(
+		store.allOps
+			.filter(asks)
+			.flatMap((o) => [o.step, ...o.steps])
+			.filter((s) => s.status !== 'skipped')
+			.flatMap((step) =>
+				step.step_kit
+					.filter((x) => x.usage_type !== 'tooling' && stepKitLeft(step, x) > 0)
+					.map((line) => ({
+						step,
+						line,
+						left: stepKitLeft(step, line),
+						// A step takes its parts while it is open. A line that installs waits for its unit.
+						here: isDone(step) && (!line.into || !!slotUnit(line.into))
+					}))
+			)
+	);
+	/** The OPs and steps where a part is still to be drawn, and not here. */
+	const drawnAt = (k: KitRow) =>
+		shortLines.filter((x) => x.line.part_id === k.part_id && !x.here).map((x) => stepName(x.step));
+	const kitShare = (k: KitRow): Share => ({
+		key: `kit:${k.part_id}`,
+		part_id: k.part_id,
+		name: k.part_name,
+		uom: k.uom,
+		need: k.qty_kit_left
+	});
+	function stepShares(k: KitRow): Share[] {
+		const lines = shortLines.filter((x) => x.line.part_id === k.part_id);
+		// Parts can be booked on the order in place of a step, so the finished steps together ask for no
+		// more than what the order still lacks after the kit and the open steps.
+		let room = qtyLeft(remaining(k), [
+			k.qty_kit_left,
+			...lines.filter((x) => !x.here).map((x) => x.left)
+		]);
+		return lines
+			.filter((x) => x.here)
+			.map(({ step, line, left }) => {
+				const need = Math.min(left, room);
+				room = qtyLeft(room, [need]);
+				return {
+					key: `${step.order}:${k.part_id}`,
+					part_id: k.part_id,
+					name: `${k.part_name} at ${stepName(step)}`,
+					uom: k.uom,
+					need,
+					at: { step, line, left }
+				};
+			})
+			.filter((s) => s.need > 0);
+	}
+	const shares = $derived(
+		canConsume
+			? doc.kit.items.flatMap((k) => [
+					...(k.qty_kit_left > 0 ? [kitShare(k)] : []),
+					...stepShares(k)
+				])
+			: []
+	);
+	const intoText = (key: string) => {
+		const u = slotUnit(key);
+		return `INTO ${(u?.slotLabel ?? key).toUpperCase()}${u?.opalNumber ? ` ${u.opalNumber}` : ''}`;
+	};
 
 	// Like a correction on paper: a line a redline replaced stays, struck, and what replaced it is
 	// written directly under it. The planned kit comes first; each redline's changes follow.
@@ -76,49 +164,105 @@
 		if (!doc.kit.items.length) return;
 		try {
 			const k = await opal.execution.kit({ id: store.id });
-			avail = {
-				items: k.items.map((i) => ({
-					part_id: i.partId,
-					quantity_available: Number(i.quantityAvailable),
-					uom: i.uom,
-					available_locations: i.locations.map((l) => ({
-						inventory_record_id: l.stockId,
+			onHand = Object.fromEntries(k.items.map((i) => [i.partId, Number(i.quantityAvailable)]));
+			const found: Record<number, StockOption[]> = Object.fromEntries(
+				k.items.map((i) => [
+					i.partId,
+					i.locations.map((l) => ({
+						id: l.stockId,
 						opal_number: l.opalNumber,
 						location: l.location,
 						lot_number: l.lotNumber,
-						quantity: Number(l.quantity)
+						quantity: l.quantity,
+						uom: null
 					}))
-				}))
-			};
-			for (const k of doc.kit.items) {
-				const it = avail.items.find((x) => x.part_id === k.part_id);
-				const need = remaining(k);
-				// Oldest stock first. Draw what it holds, and the rest comes from the next oldest.
-				const oldest = it?.available_locations[0];
-				pick[k.part_id] = {
-					record: oldest ? String(oldest.inventory_record_id) : '',
-					qty: String(oldest ? Math.min(need, oldest.quantity) : need)
+				])
+			);
+			for (const id of new Set(shares.map((s) => s.part_id))) {
+				if (found[id]) continue;
+				const records = (await store.actions.loadStock?.(id)) ?? [];
+				found[id] = records.filter((r) => Number(r.quantity) > 0).map((r) => ({ ...r, uom: null }));
+			}
+			stock = found;
+			for (const s of shares) {
+				const records = found[s.part_id] ?? [];
+				// A line starts over when its remainder changed or its source no longer holds it. The
+				// others keep what was typed.
+				const p = pick[s.key];
+				const holds = records.some(
+					(r) => String(r.id) === p?.record && Number(r.quantity) >= Number(p.qty)
+				);
+				if (p?.need === s.need && holds) continue;
+				// Oldest stock first, less what the other lines of the part take from it. Draw what it
+				// holds, and the rest comes from the next oldest. A part with no stock draws 0, so it does
+				// not hold back the other lines.
+				const others = shares.filter((o) => o.part_id === s.part_id && o.key !== s.key);
+				const free = (r: StockOption) =>
+					qtyLeft(
+						Number(r.quantity),
+						others.flatMap((o) => {
+							const x = pick[o.key];
+							return x?.need === o.need && x.record === String(r.id) ? [Number(x.qty) || 0] : [];
+						})
+					);
+				const oldest = records.find((r) => free(r) > 0);
+				// The step had this part and somebody took it out, so nobody may want another in.
+				const takenOut = s.at?.step.consumptions.some((c) => c.put_back && c.part_id === s.part_id);
+				pick[s.key] = {
+					record: oldest ? String(oldest.id) : '',
+					qty: String(oldest && !takenOut ? Math.min(s.need, free(oldest)) : 0),
+					need: s.need
 				};
 			}
 		} catch {
 			/* availability is advisory */
 		}
 	}
-	onMount(loadAvailability);
+	// Someone else can consume a line while this tab is open, so a new remainder fills it in again.
+	const left = $derived(
+		JSON.stringify([
+			doc.kit.items.map((k) => [k.part_id, remaining(k)]),
+			shares.map((s) => [s.key, s.need])
+		])
+	);
+	$effect(() => {
+		void left;
+		untrack(loadAvailability);
+	});
 
-	async function consumeKit() {
-		const items = doc.kit.items
-			.map((k) => ({ k, p: pick[k.part_id] }))
+	async function consumeParts() {
+		const items = shares
+			.map((s) => ({ s, p: pick[s.key] }))
 			.filter(({ p }) => p && Number(p.qty) > 0)
-			.map(({ p }) => ({ inventory_record_id: Number(p.record), quantity: Number(p.qty) }));
-		if (!items.length) return;
+			.map(({ s, p }) => ({
+				at: s.at,
+				inventory_record_id: Number(p.record),
+				quantity: Number(p.qty)
+			}));
+		if (!items.length) {
+			toastError(new Error('Enter a quantity for at least one part'));
+			return;
+		}
 		if (items.some((i) => !i.inventory_record_id)) {
 			toastError(new Error('Select a source for every part'));
 			return;
 		}
 		busy = true;
 		try {
-			await store.consumeKit(items);
+			// Each share is booked where it is planned: the kit's on the order, a step's at its step.
+			const kit = items.filter((i) => !i.at);
+			if (kit.length) await store.consumeKit(kit);
+			for (const step of new Set(items.flatMap((i) => (i.at ? [i.at.step] : [])))) {
+				const booked = await store.actions.consume?.(
+					step,
+					items.flatMap(({ at, ...i }) =>
+						at?.step === step
+							? [{ ...i, usage_type: at.line.usage_type, into: at.line.into ?? null }]
+							: []
+					)
+				);
+				if (!booked) break;
+			}
 			await loadAvailability();
 		} catch (e) {
 			toastError(e, 'Failed to consume parts');
@@ -203,12 +347,36 @@
 	}
 </script>
 
+{#snippet source(s: Share)}
+	<StockPicker
+		records={stock[s.part_id]?.map((r) => ({ ...r, uom: s.uom }))}
+		value={pick[s.key]?.record ?? ''}
+		label={`Source for ${s.name}`}
+		onpick={(record) => (pick[s.key] = { ...pick[s.key], record })}
+	/>
+{/snippet}
+
+{#snippet quantity(s: Share)}
+	<span class="flex items-center gap-1.5 whitespace-nowrap">
+		<Input
+			type="number"
+			min="0"
+			step="any"
+			class="h-7 w-16 font-mono"
+			aria-label={`Quantity of ${s.name}`}
+			value={pick[s.key]?.qty ?? ''}
+			oninput={(e) => (pick[s.key] = { ...pick[s.key], qty: e.currentTarget.value })}
+		/>
+		<span class="font-mono text-xs text-muted-foreground">{s.uom || 'ea'}</span>
+	</span>
+{/snippet}
+
 <div class="grid grid-cols-1 gap-4">
 	{#if doc.kit_relevant}
 		<Section title="Kit" count={doc.kit.items.length || undefined}>
 			{#snippet actions()}
-				{#if canConsume && doc.kit.items.some((k) => remaining(k) > 0)}
-					<Button size="sm" disabled={busy} onclick={consumeKit}>CONSUME PARTS</Button>
+				{#if shares.length}
+					<Button size="sm" disabled={busy} onclick={consumeParts}>CONSUME PARTS</Button>
 				{/if}
 			{/snippet}
 			{#if doc.kit.items.length}
@@ -245,7 +413,9 @@
 									</tr>
 								{:else}
 									{@const k = line.k}
-									{@const it = avail?.items.find((x) => x.part_id === k.part_id)}
+									{@const held = onHand[k.part_id]}
+									{@const steps = canConsume && remaining(k) > k.qty_kit_left ? drawnAt(k) : []}
+									{@const draws = canConsume && k.qty_kit_left > 0}
 									<tr class="border-b border-border align-top">
 										<td class={['py-1.5 pr-3 whitespace-nowrap', line.indent ? 'pl-7' : 'pl-3']}
 											><a class="font-mono text-info hover:underline" href={`/parts/${k.part_id}`}
@@ -262,61 +432,80 @@
 											>{qtyUnit(k.qty_required, k.uom)}</td
 										>
 										<td
-											class="px-3 py-1.5 text-right font-mono whitespace-nowrap {it &&
-											it.quantity_available < remaining(k)
+											class="px-3 py-1.5 text-right font-mono whitespace-nowrap {held < remaining(k)
 												? 'text-error'
-												: ''}">{it ? qtyUnit(it.quantity_available, k.uom) : '—'}</td
+												: ''}">{held === undefined ? '—' : qtyUnit(held, k.uom)}</td
 										>
 										<td class="px-3 py-1.5 text-right font-mono whitespace-nowrap"
 											>{qtyUnit(k.qty_consumed, k.uom)}</td
 										>
 										<td class="max-w-64 px-3 py-1.5">
-											{#if canConsume && remaining(k) > 0}
-												<StockPicker
-													records={it?.available_locations.map((l) => ({
-														id: l.inventory_record_id,
-														opal_number: l.opal_number,
-														location: l.location,
-														lot_number: l.lot_number,
-														quantity: l.quantity,
-														uom: it.uom
-													}))}
-													value={pick[k.part_id]?.record ?? ''}
-													label={`Source for ${k.part_name}`}
-													onpick={(record) => (pick[k.part_id] = { ...pick[k.part_id], record })}
-												/>
-											{:else}<span class="text-quiet">—</span>{/if}
+											{#if draws}{@render source(kitShare(k))}{:else if !steps.length}<span
+													class="text-quiet">—</span
+												>{/if}
+											{#if steps.length}
+												<span class="font-mono text-xs text-muted-foreground"
+													>{steps.join(', ')}</span
+												>
+											{/if}
 										</td>
 										<td class="px-3 py-1.5">
-											{#if canConsume && remaining(k) > 0}
-												<span class="flex items-center gap-1.5 whitespace-nowrap">
-													<Input
-														type="number"
-														min="0"
-														step="any"
-														class="h-7 w-16 font-mono"
-														aria-label={`Quantity of ${k.part_name}`}
-														value={pick[k.part_id]?.qty ?? ''}
-														oninput={(e) =>
-															(pick[k.part_id] = {
-																...pick[k.part_id],
-																qty: e.currentTarget.value
-															})}
-													/>
-													<span class="font-mono text-xs text-muted-foreground"
-														>{k.uom || 'ea'}</span
-													>
-												</span>
-											{:else}<span class="text-quiet">—</span>{/if}
+											{#if draws}{@render quantity(kitShare(k))}{:else}<span class="text-quiet"
+													>—</span
+												>{/if}
 										</td>
 									</tr>
+									{#each canConsume ? stepShares(k) : [] as s (s.key)}
+										{@const { step, line: x, left: short } = s.at!}
+										<tr class="border-b border-border align-top">
+											<td
+												class="py-1.5 pr-3 font-mono whitespace-nowrap text-muted-foreground {line.indent
+													? 'pl-11'
+													: 'pl-7'}">{stepName(step)}</td
+											>
+											<td class="px-3 py-1.5 font-mono text-muted-foreground"
+												>{x.into ? intoText(x.into) : ''}</td
+											>
+											<td class="px-3 py-1.5 text-right font-mono whitespace-nowrap"
+												>{qtyUnit(x.quantity_required, k.uom)}</td
+											>
+											<td class="px-3 py-1.5"></td>
+											<td class="px-3 py-1.5 text-right font-mono whitespace-nowrap"
+												>{qtyUnit(qtyLeft(x.quantity_required, [short]), k.uom)}</td
+											>
+											<td class="max-w-64 px-3 py-1.5">{@render source(s)}</td>
+											<td class="px-3 py-1.5">{@render quantity(s)}</td>
+										</tr>
+									{/each}
 								{/if}
 							{/each}
 						</tbody>
 					</table>
 				</div>
-			{:else}
+			{:else if !doc.kit.tooling.length}
 				<EmptyLine label="Kit" />
+			{/if}
+			{#if doc.kit.tooling.length}
+				<div class="border-t border-border">
+					<div class="label px-3 py-1.5">Tooling</div>
+					<table class="w-full border-collapse text-sm">
+						<tbody>
+							{#each doc.kit.tooling as t (t.part_id)}
+								<tr class="border-t border-border">
+									<td class="px-3 py-1 whitespace-nowrap"
+										><a class="font-mono text-info hover:underline" href={`/parts/${t.part_id}`}
+											>{t.part_number}</a
+										></td
+									>
+									<td class="px-3 py-1">{t.part_name}</td>
+									<td class="px-3 py-1 text-right font-mono whitespace-nowrap"
+										>{qtyUnit(t.quantity, t.uom)}</td
+									>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
 			{/if}
 			{#if doc.kit.unplanned.length}
 				<div class="border-t border-border">

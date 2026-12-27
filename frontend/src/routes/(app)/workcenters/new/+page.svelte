@@ -9,6 +9,7 @@
 	let error = $state<string | null>(null);
 
 	async function create(v: WorkcenterInput) {
+		if (busy) return;
 		busy = true;
 		error = null;
 		try {

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { op, zId, zOk } from '../op.ts';
 import { zTimestamp } from '../time.ts';
 import { MAX_SHORT, MAX_TEXT, MAX_TOKEN } from '../limits.ts';
+import { TICKET_STATES } from './issues.ts';
 
 /** CRM dispositions (elevate omitted). `accepted` is reachable only through `risks.accept`. */
 export const RISK_DISPOSITIONS = [
@@ -75,6 +76,8 @@ export const zRiskLinkedIssue = z.object({
 	issueNumber: z.string(),
 	title: z.string(),
 	status: z.string(),
+	/** The link comes off while this is pending or in work, and stays after that. */
+	ticketState: z.enum(TICKET_STATES),
 	role: z.enum(RISK_ISSUE_ROLES)
 });
 export type RiskLinkedIssue = z.infer<typeof zRiskLinkedIssue>;
@@ -301,7 +304,7 @@ export const risks = {
 		method: 'POST',
 		path: '/risks/review-stamp',
 		summary:
-			'Stamp "reviewed now, by me" on the listed risks, or on every risk matching the filters. Human only.',
+			'Stamp "reviewed now, by me" on the listed risks, or on every risk matching the filters. A closed or realized risk is left alone. Human only.',
 		input: zRiskFilters.extend({ riskIds: z.array(zId).min(1).optional() }),
 		output: z.object({ stamped: z.number().int(), reviewedAt: zTimestamp }),
 		access: 'signed-in',
@@ -387,7 +390,7 @@ export const risks = {
 		method: 'DELETE',
 		path: '/risks/:id',
 		summary:
-			'Delete a risk that was never accepted and never realized. Others are closed instead.',
+			'Delete a live risk that was never accepted and never realized. Others are closed instead, and a closed risk stays.',
 		input: z.object(idParam),
 		output: zOk,
 		access: 'signed-in',
@@ -423,7 +426,8 @@ export const risks = {
 		name: 'risks.history',
 		method: 'GET',
 		path: '/risks/:id/history',
-		summary: 'Score, residual, disposition and owner changes from the audit log, newest first.',
+		summary:
+			'Score, residual, disposition, statement and owner changes from the audit log, newest first. A correction lists every field it changed.',
 		input: z.object(idParam),
 		output: z.array(zRiskHistoryRow),
 		access: 'signed-in',
@@ -461,7 +465,7 @@ export const risks = {
 		name: 'risks.linkIssue',
 		method: 'POST',
 		path: '/risks/:id/issues',
-		summary: 'Link an existing issue to the risk as mitigation or research work.',
+		summary: 'Link an existing issue to the risk as mitigation or research work. The issue is pending or in work.',
 		input: z.object({ ...idParam, issueId: zId, role: z.enum(RISK_ISSUE_ROLES).default('mitigation') }),
 		output: zRisk,
 		access: 'signed-in',
@@ -487,7 +491,7 @@ export const risks = {
 		name: 'risks.unlinkIssue',
 		method: 'DELETE',
 		path: '/risks/:id/issues/:issueId',
-		summary: 'Remove a link between a risk and an issue. The issue is untouched.',
+		summary: 'Remove a link between a risk and an issue that is pending or in work. The issue is untouched.',
 		input: z.object({ ...idParam, issueId: zId }),
 		output: zRisk,
 		access: 'signed-in',

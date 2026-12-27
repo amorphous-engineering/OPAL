@@ -45,7 +45,7 @@ export default definePlugin({
 | `id` | The plugin id. |
 | `api` | The typed OPAL client. It is the same client as in the frontend. |
 | `settings` | The setting values. Secrets are included. |
-| `dataDir` | A folder the plugin owns. |
+| `dataDir` | A folder the plugin owns. OPAL keeps it when the plugin is updated or disabled, and deletes it when the plugin is removed. |
 | `log(...)` | Writes one line to stdout. |
 | `opalUrl` | The base URL of OPAL. |
 
@@ -76,7 +76,7 @@ On Linux a plugin normally runs confined. Write it to work both ways:
 
 - Keep files in `dataDir`. It is the only place a plugin can write. `HOME` and `TMPDIR` point inside it, and `/tmp` is out of reach. OPAL makes `TMPDIR` before each start; while anything but a folder is there, the plugin does not start.
 - Everything the plugin loads must be in its own repository. Parent folders are out of reach, so bundle dependencies into `dist/`.
-- System programs under `/usr` run, and they inherit the same limits.
+- System programs under `/usr` run, and they inherit the same limits. OPAL stops only the plugin's own process, so end each program you started when the plugin gets `SIGTERM`.
 - Network connections work. Unix sockets do not, and neither do `chmod` and `chown` by path, kernel keyrings or `io_uring`. Set a new file's mode when you create it.
 
 ## Permissions
@@ -94,6 +94,11 @@ Files and images are not operations, but they need a permission too:
 The SDK serves `GET /__health` and then your routes. OPAL reaches them at `/plugins/<id>/<path>`.
 Webhooks use `/hooks/<id>/<path>` and reach your `/hooks/<path>` route. They carry no login.
 Always check the signature of a webhook with `verifyHmac`.
+
+A redirect must stay on the plugin's own paths. Use a relative address or one that starts with `/plugins/<id>/`. OPAL answers any other redirect with status 502.
+The answer to an action or an `optionsFrom` request must not be a redirect.
+
+In the manifest, the `path` of a panel or an action and `optionsFrom` are paths the plugin serves. They start with `/` and have no `.` or `..` segment and no `\`.
 
 `userOf(c)` returns the signed-in person from the `X-Opal-User` header, or `null`.
 

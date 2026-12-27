@@ -12,7 +12,7 @@ import { publish } from '../platform/index.ts';
 import { personRefs } from '../org/people.ts';
 import { claimBlockers } from './gates.ts';
 import { clockIn, clockOut } from './labor.ts';
-import { type Model, getRow, isTerminal, loadModel, opRowOf } from './model.ts';
+import { type Model, getRow, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
 import { initials } from './present.ts';
 
 /** Roster chips go gray when a heartbeat is older than this. */
@@ -106,6 +106,7 @@ export function focus(ctx: Ctx, input: { id: number; stepId: number }) {
 	const userId = me(ctx);
 	const m = loadModel(ctx.db, input.id);
 	const target = getRow(m, input.stepId);
+	if (!isActive(m.exec)) throw new OpalError(409, 'execution_closed', 'Execution is not active');
 	const op = opRowOf(m, target);
 	if (isTerminal(op.se.status)) throw new OpalError(409, 'op_finished', 'Operation is finished');
 	const gates = claimBlockers(m, op);
@@ -136,8 +137,9 @@ export interface Claim {
 	lastActiveAt: string;
 }
 
-/** Live claims, each resolved to its OP. A claim on a finished OP no longer counts. */
+/** Live claims, each resolved to its OP. A claim on a finished OP or an ended work order no longer counts. */
 export function claimsFor(db: Db, m: Model): Claim[] {
+	if (!isActive(m.exec)) return [];
 	const rows = db
 		.select()
 		.from(executionParticipant)

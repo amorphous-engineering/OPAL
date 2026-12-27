@@ -77,6 +77,8 @@ export interface KitRow {
 	uom: string | null;
 	qty_required: number;
 	qty_consumed: number;
+	/** What the procedure kit itself still needs; the rest is drawn at its steps. */
+	qty_kit_left: number;
 	/** The released redline whose steps call for this part. */
 	added_by: string | null;
 }
@@ -92,6 +94,14 @@ export interface StruckKitRow {
 	step_number: string | null;
 	redline: string;
 	redline_order: number;
+}
+
+export interface ToolingRow {
+	part_id: number;
+	part_number: string;
+	part_name: string;
+	uom: string;
+	quantity: number;
 }
 
 export interface UnplannedRow {
@@ -172,7 +182,12 @@ export interface ExecutionDocument {
 	holds: HoldEntry[];
 	roster: RosterEntry[];
 	my_cursor_order: number | null;
-	kit: { items: KitRow[]; struck: StruckKitRow[]; unplanned: UnplannedRow[] };
+	kit: {
+		items: KitRow[];
+		struck: StruckKitRow[];
+		tooling: ToolingRow[];
+		unplanned: UnplannedRow[];
+	};
 	consumptions: DocConsumption[];
 	/** Every unit the work order acts on. */
 	units: ExecUnit[];
@@ -194,6 +209,7 @@ export interface ExecutionState {
 		id: number;
 		status: InstanceStatus;
 		progress: { done: number; total: number };
+		updated_at: string;
 	};
 	steps: {
 		order: number;
@@ -204,10 +220,29 @@ export interface ExecutionState {
 		consumed: number;
 		units: string;
 		notes: number;
+		signed: number;
+		redline: string | null;
 	}[];
+	stock_moves: number;
 	roster: RosterEntry[];
 	holds: HoldEntry[];
 	issue_count: number;
 	labor: DocLabor[];
 	generated_at: string;
+}
+
+/** One step of the redline form, as its inputs hold it. */
+export interface RedlineStepText {
+	title: string;
+	instructions: string;
+	requires_signoff: boolean;
+	kit: { part_id: number; label: string; uom: string; quantity: string }[];
+}
+
+/** Everything typed into the redline form. `struck` holds `step:part` keys of the kit lines it replaces. */
+export interface RedlineText {
+	issueId: string;
+	title: string;
+	steps: RedlineStepText[];
+	struck: string[];
 }

@@ -38,7 +38,10 @@ export const STOCK_BY_PART_SORT_KEYS = ['part', 'name', 'quantity', 'recordCount
 /** Days ahead that count as "expiring soon" and "calibration due soon". */
 export const STOCK_ATTENTION_DAYS = 30;
 
+/** A stored expiry. Shape only: older rows may hold a day that is not on the calendar, and must still open. */
 export const zStockDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** An expiry someone sends: a day that exists. */
+const zStockDateInput = z.iso.date('Use a calendar date, YYYY-MM-DD');
 
 /** Query strings carry booleans as text. */
 export const zStockFlag = z
@@ -313,7 +316,7 @@ export const zStockCreate = z.object({
 	lotNumber: z.string().trim().max(100).nullable().optional(),
 	serialNumber: z.string().trim().max(100).nullable().optional(),
 	alias: z.string().trim().max(100).nullable().optional(),
-	expirationDate: zStockDate.nullable().optional(),
+	expirationDate: zStockDateInput.nullable().optional(),
 	/** The part tier's receiving rules apply unless this is false (data migration). */
 	enforceTierRules: z.boolean().default(true)
 });
@@ -332,7 +335,7 @@ export const zStockCorrect = z.object({
 	id: zId,
 	lotNumber: z.string().trim().max(100).nullable().optional(),
 	serialNumber: z.string().trim().max(100).nullable().optional(),
-	expirationDate: zStockDate.nullable().optional(),
+	expirationDate: zStockDateInput.nullable().optional(),
 	reason: z.string().trim().min(1, 'Give a reason').max(500)
 });
 
@@ -542,7 +545,7 @@ export const inventory = {
 		method: 'POST',
 		path: '/inventory/transfer',
 		summary:
-			'Move stock to another location. A whole move keeps the OPAL number. A partial move creates a record with a new OPAL number, or merges into the stock already there. A record with no lot can take one here. A record with a lot keeps it: a lot change goes through `inventory.correct`.',
+			'Move stock to another location. A whole move keeps the OPAL number. A partial move creates a record with a new OPAL number, or merges into the stock already there if it matches. A record with no lot can take one here. A record with a lot keeps it: a lot change goes through `inventory.correct`.',
 		input: zStockTransferInput,
 		output: z.object({ source: zStockRecord, target: zStockRecord }),
 		access: 'signed-in',
@@ -669,7 +672,7 @@ export const inventory = {
 		method: 'POST',
 		path: '/inventory/:id/adjust',
 		summary:
-			'Add or remove stock with a reason. `found` must add. `damage` and `scrap` must remove. Scrap needs a note that says why. The balance cannot go below zero.',
+			'Add or remove stock with a reason. `found` must add. `damage` and `scrap` must remove. Scrap needs a note that says why. The balance cannot go below zero. An empty record is refused.',
 		input: z.object({
 			id: zId,
 			adjustment: zQty,
@@ -684,7 +687,7 @@ export const inventory = {
 		name: 'inventory.count',
 		method: 'POST',
 		path: '/inventory/:id/count',
-		summary: 'Record a physical count. The difference to the balance becomes a count move.',
+		summary: 'Record a physical count. The difference to the balance becomes a count move. An empty record is refused.',
 		input: z.object({ id: zId, countedQuantity: zQty, notes: z.string().max(MAX_TEXT).nullable().optional() }),
 		output: zStockRecord,
 		access: 'signed-in',

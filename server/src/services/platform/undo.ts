@@ -14,14 +14,16 @@
  * reversible, undo refuses: it never reaches past it.
  */
 import { conflict, contracts, forbidden, notFound, now, type OpContract } from '@opal/shared';
-import { and, desc, eq, gte, ne } from 'drizzle-orm';
-import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { and, desc, eq, getTableName, gte, is, ne } from 'drizzle-orm';
+import { getTableConfig, type SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { actorUserId, type Ctx } from '../../context.ts';
-import { auditLog, undoMark } from '../../db/schema/index.ts';
+import * as schema from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { holdsGate } from '../org/gates.ts';
 import { auditEntries } from './audit.ts';
 import { entityLabel } from './entities.ts';
+
+const { attachment, auditLog, dataset, procedure, undoMark } = schema;
 
 const REDACTED_MARK = '[redacted]';
 export const UNDO_WINDOW_MS = 60 * 60 * 1000;
@@ -83,10 +85,41 @@ const defaultGroup = (rows: AuditRow[]): number => {
 	return i === -1 ? 1 : i + 1;
 };
 
+/** Table name -> the columns that hold the id of one of its rows. */
+let referrers: Map<string, SQLiteColumn[]> | undefined;
+function referrersOf(tableName: string): SQLiteColumn[] {
+	if (!referrers) {
+		// A dataset names its procedure without a foreign key.
+		referrers = new Map([[getTableName(procedure), [dataset.procedureId as SQLiteColumn]]]);
+		for (const t of Object.values(schema)) {
+			if (!is(t, SQLiteTable)) continue;
+			for (const fk of getTableConfig(t).foreignKeys) {
+				const { foreignTable, columns } = fk.reference();
+				const name = getTableName(foreignTable);
+				referrers.set(name, [...(referrers.get(name) ?? []), ...columns]);
+			}
+		}
+	}
+	return referrers.get(tableName) ?? [];
+}
+
+/**
+ * Does another record name this one, or a file belong to it? The database does not refuse all of
+ * these: ON DELETE CASCADE takes the other record along, and SET NULL empties its field.
+ */
+function isReferenced(ctx: Ctx, tableName: string, id: number): boolean {
+	const ofRecord = and(eq(attachment.ownerType, tableName), eq(attachment.ownerId, id));
+	if (ctx.db.select({ id: attachment.id }).from(attachment).where(ofRecord).get()) return true;
+	return referrersOf(tableName).some((c) => ctx.db.select({ id: c }).from(c.table).where(eq(c, id)).get() !== undefined);
+}
+
+const undoBlocked = () => conflict('undo_blocked', 'Other records now depend on this change, so it cannot be undone');
+
 /**
  * Reverse audit rows on the given tables, newest first: a create is removed, an
  * update gets its previous values back, a delete is re-inserted. Refuses when
- * a later change touched the same record (so no one's newer work is lost).
+ * a later change touched the same record, or when another record names a created
+ * one (so no one's newer work is lost).
  */
 export function revertRows(ctx: Ctx, rows: AuditRow[], tables: Record<string, AnyTable>): void {
 	assertUntouchedSince(ctx, rows);
@@ -98,13 +131,15 @@ export function revertRows(ctx: Ctx, rows: AuditRow[], tables: Record<string, An
 		for (const r of [...rows].reverse()) {
 			const table = tables[r.entity];
 			if (!table) throw conflict('not_reversible', `${entityLabel(r.entity)} cannot be reversed here`);
-			if (r.action === 'create') remove(ctx, table, r.entityId);
-			else if (r.action === 'update') update(ctx, table, r.entityId, strip(r.before));
+			if (r.action === 'create') {
+				if (isReferenced(ctx, r.entity, r.entityId)) throw undoBlocked();
+				remove(ctx, table, r.entityId);
+			} else if (r.action === 'update') update(ctx, table, r.entityId, strip(r.before));
 			else insert(ctx, table, { ...strip(r.before), id: r.entityId });
 		}
 	} catch (e) {
 		if ((e as { code?: string })?.code?.startsWith('SQLITE_CONSTRAINT')) {
-			throw conflict('undo_blocked', 'Other records now depend on this change, so it cannot be undone');
+			throw undoBlocked();
 		}
 		throw e;
 	}

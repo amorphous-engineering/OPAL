@@ -64,6 +64,18 @@
 		{ key: 'locations', label: 'Locations', mono: true }
 	];
 
+	/** Source, depletion and every flag but low stock are facts of a record, so they stay behind. */
+	function byPart() {
+		setQuery({
+			view: 'parts',
+			sort: null,
+			dir: null,
+			source: null,
+			depleted: null,
+			...(data.flag === 'low' ? {} : { flag: null })
+		});
+	}
+
 	// Batch labels: records picked on any page this visit.
 	let picked = $state<(string | number)[]>([]);
 	const pickedOpals = $derived(picked.filter((k): k is string => typeof k === 'string'));
@@ -105,11 +117,8 @@
 				aria-pressed={data.view === 'records'}
 				onclick={() => setQuery({ view: 'records', sort: null, dir: null })}>RECORDS</Button
 			>
-			<Button
-				size="sm"
-				variant="outline"
-				aria-pressed={data.view === 'parts'}
-				onclick={() => setQuery({ view: 'parts', sort: null, dir: null })}>BY PART</Button
+			<Button size="sm" variant="outline" aria-pressed={data.view === 'parts'} onclick={byPart}
+				>BY PART</Button
 			>
 		</div>
 

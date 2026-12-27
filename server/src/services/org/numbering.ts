@@ -10,7 +10,7 @@ import { OpalError, variantFormat } from '@opal/shared';
 import { eq } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
-import { designatorSequence, part } from '../../db/schema/index.ts';
+import { designatorSequence, part, retiredPartNumber } from '../../db/schema/index.ts';
 import { nextValue, peekDesignators, PREFIX } from '../designators.ts';
 import { peekReference } from '../purchasing/orders.ts';
 import { fallbackPartNumber, getProjectConfig, getTier, numbersFor, renderPartNumber } from './project.ts';
@@ -36,9 +36,12 @@ function format(db: Db, tier: number, sequence: number): string {
 	return renderPartNumber(config, t, sequence);
 }
 
-/** True when any part holds this number. Parts are never deleted, so a number stays taken. */
+/** A number on record: a part holds it, or a deleted or replaced part held it. It stays taken. */
 export function pnExists(db: Db, pn: string): boolean {
-	return db.select({ id: part.id }).from(part).where(eq(part.internalPn, pn)).get() !== undefined;
+	return (
+		db.select({ id: part.id }).from(part).where(eq(part.internalPn, pn)).get() !== undefined ||
+		db.select({ id: retiredPartNumber.id }).from(retiredPartNumber).where(eq(retiredPartNumber.internalPn, pn)).get() !== undefined
+	);
 }
 
 /**

@@ -71,6 +71,9 @@ const present = (db: Db, u: UserRow) => ({
 
 const needsSetup = (ctx: Ctx) => ctx.db.select({ n: count() }).from(user).get()!.n === 0;
 
+const tooMany = (waitMs: number, wayOut = '') =>
+	new OpalError(429, 'too_many_attempts', `Too many failed attempts. Try again in ${spellWait(waitMs)}.${wayOut}`);
+
 const invalid = (field: string, message: string) =>
 	new OpalError(422, 'invalid_input', 'Invalid input', { [field]: message });
 
@@ -221,8 +224,6 @@ export const authImpls = [
 		const address = throttleAddress(ctx.request?.ip);
 		const key = `${address}:${username}`;
 		const nameKey = `name:${username}`;
-		const tooMany = (waitMs: number, wayOut = '') =>
-			new OpalError(429, 'too_many_attempts', `Too many failed attempts. Try again in ${spellWait(waitMs)}.${wayOut}`);
 		if (loginThrottle.blocked(key)) throw tooMany(loginThrottle.retryAfter(key));
 		const u = ctx.db.select().from(user).where(eq(user.username, username)).get();
 		// Strangers have a limit per day, and over the name's limit they take turns by address at one
@@ -245,16 +246,18 @@ export const authImpls = [
 			if (!u || !u.isActive || !u.passwordHash) await burnVerify(input.password);
 			return good;
 		});
-		if (!u || !ok) {
-			// One message for unknown user, wrong password, inactive and passwordless accounts.
-			throw new OpalError(401, 'invalid_credentials', 'Invalid username or password');
-		}
+		// One message for unknown user, wrong password, inactive and passwordless accounts.
+		const invalidCredentials = () => new OpalError(401, 'invalid_credentials', 'Invalid username or password');
+		if (!u || !ok) throw invalidCredentials();
 		loginThrottle.reset(key);
 		dailyThrottle.reset(key);
 		usernameThrottle.release(nameKey);
 		return ctx.write!(() => {
-			startSession(ctx, u, 'password');
-			return { user: present(ctx.db, u) };
+			// A reset, a new password or a deactivation may have finished while this one hashed.
+			const again = ctx.db.select().from(user).where(eq(user.id, u.id)).get();
+			if (!again?.isActive || again.passwordHash !== u.passwordHash) throw invalidCredentials();
+			startSession(ctx, again, 'password');
+			return { user: present(ctx.db, again) };
 		});
 	}, { verifyFirst: true }),
 
@@ -278,15 +281,30 @@ export const authImpls = [
 	implement(contracts.auth.password.change, async (ctx, input) => {
 		const u = ctx.db.select().from(user).where(eq(user.id, userId(ctx))).get();
 		if (!u) throw notFound('User');
+		const wrongPassword = () => forbidden('Current password is incorrect');
+		refuseIfHashQueueFull();
+		// A session is not the password: whoever holds one gets the tries a sign-in gets, from any address.
+		const key = `change:${u.id}`;
+		if (loginThrottle.blocked(key)) throw tooMany(loginThrottle.retryAfter(key));
 		// Accounts without a password (single sign-on) may set a first one without proving a current one.
-		if (u.passwordHash && !(await verifyPassword(u.passwordHash, input.currentPassword ?? ''))) {
-			throw forbidden('Current password is incorrect');
+		if (u.passwordHash) {
+			// Counted before the hash runs, as in login.
+			loginThrottle.fail(key);
+			const ok = await withHashSlot(() => verifyPassword(u.passwordHash, input.currentPassword ?? ''));
+			if (!ok) throw wrongPassword();
+			loginThrottle.reset(key);
 		}
 		const weak = validatePasswordStrength(input.newPassword);
 		if (weak) throw invalid('newPassword', weak);
-		update(ctx, user, u.id, { passwordHash: await hashPassword(input.newPassword) });
-		return { ok: true as const, otherSessionsRevoked: revokeSessions(ctx, u.id, currentSessionId(ctx)) };
-	}),
+		const passwordHash = await withHashSlot(() => hashPassword(input.newPassword));
+		return ctx.write!(() => {
+			// Another change from this session may have finished while this one hashed.
+			const again = ctx.db.select().from(user).where(eq(user.id, u.id)).get();
+			if (again?.passwordHash !== u.passwordHash) throw wrongPassword();
+			update(ctx, user, u.id, { passwordHash });
+			return { ok: true as const, otherSessionsRevoked: revokeSessions(ctx, u.id, currentSessionId(ctx)) };
+		});
+	}, { verifyFirst: true }),
 
 	// ------------------------------------------------------------ sessions
 
@@ -504,7 +522,7 @@ export const authImpls = [
 		return settingsView(readSettings(ctx.db));
 	}),
 
-	implement(contracts.auth.settings.testDiscovery, (ctx) => testDiscovery(readSettings(ctx.db))),
+	implement(contracts.auth.settings.testDiscovery, (ctx) => testDiscovery(readSettings(ctx.db)), { verifyFirst: true }),
 
 	// ------------------------------------------------------------ OAuth approval (MCP clients)
 
@@ -520,10 +538,11 @@ export const authImpls = [
 	}),
 
 	implement(contracts.auth.oauth.approve, (ctx, input) => {
+		if (ctx.actor.kind !== 'user') throw forbidden();
 		oauthClient(input);
 		const problem = requestProblem(input);
 		if (problem) return { redirectTo: errorRedirect(input, problem, 'The authorization request is not valid.') };
-		return { redirectTo: issueCode(userId(ctx), input) };
+		return { redirectTo: issueCode(ctx.actor, input) };
 	}),
 
 	// ------------------------------------------------------------ API tokens

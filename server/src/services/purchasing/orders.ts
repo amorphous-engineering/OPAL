@@ -13,6 +13,7 @@ import {
 	type PurchaseStatus,
 	type Qty,
 	conflict,
+	forbidden,
 	formatQty,
 	notFound,
 	now,
@@ -38,7 +39,8 @@ import { nextValue } from '../designators.ts';
 import { insert, remove, update } from '../../write.ts';
 import { receiveStock, receivingRulesFor, today } from '../inventory/index.ts';
 import { invalid } from '../inventory/ledger.ts';
-import { ensurePartsActive } from '../parts/lifecycle.ts';
+import { ensurePartsActive, ensurePartsOrderable } from '../parts/lifecycle.ts';
+import { textMatch } from '../platform/search.ts';
 import { lineTotal, parseMoney, showMoney } from './money.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
@@ -287,15 +289,14 @@ export function listPurchases(
 	}
 ) {
 	const supName = sql<string>`COALESCE(${supplier.name}, ${purchase.supplierName})`;
-	const term = i.q ? `%${i.q}%` : undefined;
 	const conds: (SQL | undefined)[] = [
 		i.status ? eq(purchase.status, i.status) : undefined,
 		i.open ? inArray(purchase.status, [...PURCHASE_OPEN_STATUSES]) : undefined,
 		i.awaiting ? inArray(purchase.status, ['ordered', 'partial']) : undefined,
 		i.overdue ? and(lt(purchase.targetDate, today()), notInArray(purchase.status, DONE as never[])) : undefined,
 		i.supplierId ? eq(purchase.supplierId, i.supplierId) : undefined,
-		i.supplier ? like(supName, `%${i.supplier}%`) : undefined,
-		term ? or(like(purchase.reference, term), like(supName, term), like(purchase.supplierReference, term)) : undefined,
+		textMatch(ctx.db, i.supplier, supName),
+		textMatch(ctx.db, i.q, purchase.reference, supName, purchase.supplierReference),
 		i.targetFrom ? sql`${purchase.targetDate} >= ${i.targetFrom}` : undefined,
 		i.targetTo ? sql`${purchase.targetDate} <= ${i.targetTo}` : undefined
 	];
@@ -333,6 +334,8 @@ export function listPurchases(
 				.all()
 		: [];
 	const got = receivedByLine(ctx, lineRows.map((l) => l.id));
+	const arrived = (l: LineRow) => got.get(l.id) ?? 0;
+	const waits = (l: LineRow) => outstandingOf(l, arrived(l)) > 0;
 	const items: PurchaseListItem[] = rows.map(({ p, sup }) => {
 		const lines = lineRows.filter((l) => l.purchaseId === p.id);
 		return {
@@ -347,7 +350,8 @@ export function listPurchases(
 			orderedAt: p.orderedAt,
 			receivedAt: p.receivedAt,
 			totalLines: lines.length,
-			linesComplete: lines.filter((l) => outstandingOf(l, got.get(l.id) ?? 0) <= 0).length,
+			linesComplete: lines.filter((l) => arrived(l) > 0 && !waits(l)).length,
+			linesOpen: lines.filter(waits).length,
 			totalCost: costOfLines(lines),
 			createdAt: p.createdAt
 		};
@@ -431,8 +435,8 @@ export function createPurchase(
 	if (i.supplierId) resolveSupplier(ctx, i.supplierId);
 	const reference = nextReference(ctx);
 	const checked = i.lines.map((l) => checkedLine(ctx, l));
-	// A line is a financial commitment: a draft part blocks it.
-	ensurePartsActive(ctx, i.lines.map((l) => l.partId), `PO ${reference} line add`);
+	// A line is a financial commitment: a draft or an obsolete part blocks it.
+	ensurePartsOrderable(ctx, i.lines.map((l) => l.partId), `PO ${reference} line add`);
 
 	const p = insert(ctx, purchase, {
 		reference,
@@ -537,7 +541,7 @@ export function place(ctx: Ctx, id: number): Purchase {
 	if (p.status !== 'draft') throw conflict('wrong_state', `Cannot place a purchase order that is ${p.status}`);
 	const lines = linesOf(ctx, id);
 	if (!lines.length) throw conflict('no_lines', 'Add at least one line before placing the order');
-	ensurePartsActive(ctx, lines.map((r) => r.l.partId), `placing PO ${p.reference}`);
+	ensurePartsOrderable(ctx, lines.map((r) => r.l.partId), `placing PO ${p.reference}`);
 	update(ctx, purchase, id, { status: 'ordered', orderedAt: now() });
 	return getPurchase(ctx, id);
 }
@@ -648,8 +652,12 @@ export function addLine(ctx: Ctx, i: LineInput & { id: number }): PurchaseLine {
 	if (p.status !== 'draft' && !LIVE.includes(p.status)) {
 		throw conflict('wrong_state', `Cannot add lines on a purchase in ${p.status} status`);
 	}
+	// On a placed order a new line commits the organization, as amending one does. On a draft it is pencil.
+	if (p.status !== 'draft' && ctx.actor.kind === 'token') {
+		throw forbidden('This action needs a signed-in person, not an API token');
+	}
 	const c = checkedLine(ctx, i);
-	ensurePartsActive(ctx, [i.partId], `PO ${p.reference} line add`);
+	ensurePartsOrderable(ctx, [i.partId], `PO ${p.reference} line add`);
 	const l = insert(ctx, purchaseLine, {
 		purchaseId: p.id,
 		partId: i.partId,
@@ -892,6 +900,7 @@ export function addCharge(
 ): PurchaseExpense {
 	const p = getRow(ctx, i.id);
 	if (p.status === 'cancelled') throw conflict('wrong_state', 'Cannot add charges to a cancelled purchase');
+	if (p.status === 'on_hold') throw conflict('wrong_state', 'Cannot add charges to a purchase on hold. Resume it first');
 	const note = (i.note ?? '').trim();
 	const e = insert(ctx, purchaseExpense, {
 		purchaseId: p.id,

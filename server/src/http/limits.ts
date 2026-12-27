@@ -16,6 +16,12 @@ import { maxUploadBytes } from '../services/platform/attachments.ts';
 export const DEFAULT_MAX_JSON_BYTES = 4 * 1024 * 1024;
 export const maxJsonBytes = () => Number(process.env.OPAL_MAX_JSON_BYTES) || DEFAULT_MAX_JSON_BYTES;
 
+/**
+ * Largest body of a request that needs no sign-in. A sign-in, a passkey assertion or a client
+ * registration is a few kB, and anyone on the network can make the server parse one.
+ */
+export const MAX_PUBLIC_JSON_BYTES = 64 * 1024;
+
 /** What Bun accepts before the app sees the request: an upload plus its form fields. */
 export const maxRequestBytes = () => Math.max(maxUploadBytes() + 1024 * 1024, maxJsonBytes());
 
@@ -31,15 +37,21 @@ export const idleTimeoutSeconds = () => {
 const UPLOAD = [/^\/api\/attachments$/, /^\/api\/procedures\/[^/]+\/steps\/[^/]+\/images$/];
 const LIMITED = [/^\/api\//, /^\/oauth\//, /^\/mcp$/];
 
-const tooLarge = (c: Context) =>
-	c.json({ error: 'payload_too_large', message: `Request body is larger than ${maxJsonBytes()} bytes` }, 413);
+const limitTo = (maxSize: number) =>
+	bodyLimit({
+		maxSize,
+		onError: (c) => c.json({ error: 'payload_too_large', message: `Request body is larger than ${maxSize} bytes` }, 413)
+	});
 
 export const jsonBodyLimit: MiddlewareHandler = (c, next) => {
 	// Hono routes on the decoded path, so this must look at the same one.
 	const path = c.req.path;
 	if (!LIMITED.some((re) => re.test(path)) || UPLOAD.some((re) => re.test(path))) return next();
-	return bodyLimit({ maxSize: maxJsonBytes(), onError: tooLarge })(c, next);
+	return limitTo(maxJsonBytes())(c, next);
 };
+
+/** For the routes anyone may call. Runs after `jsonBodyLimit`, whose own limit may be set lower. */
+export const publicBodyLimit: MiddlewareHandler = limitTo(MAX_PUBLIC_JSON_BYTES);
 
 /**
  * Turns off the idle timeout for this request, for work that can sit silent past it: a plugin download,

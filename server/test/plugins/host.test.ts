@@ -177,6 +177,62 @@ describe('plugin host', () => {
 		expect(res.status).toBe(401);
 	});
 
+	describe('while the old process is still ending', () => {
+		const alive = () =>
+			readFileSync(join(process.env.OPAL_DATA_DIR!, 'plugin-data', 'echo', 'pids'), 'utf8')
+				.trim()
+				.split('\n')
+				.filter((pid) => {
+					try {
+						return process.kill(Number(pid), 0);
+					} catch {
+						return false;
+					}
+				});
+		const liveTokens = () => db.select().from(apiToken).all().filter((t) => !t.revokedAt).length;
+
+		beforeEach(async () => {
+			addPlugin(db);
+			await host.start('echo');
+			await until(() => host.process('echo').state === 'running');
+			await get('/linger');
+		});
+
+		test('two restarts leave one process, and stop ends it', async () => {
+			await Promise.all([host.start('echo'), host.start('echo')]);
+			await until(() => host.process('echo').state === 'running');
+			expect(alive()).toEqual([String(host.process('echo').pid)]);
+			await host.stop('echo');
+			expect(alive()).toEqual([]);
+		});
+
+		test('a second restart does not cut its shutdown short', async () => {
+			const old = host.process('echo').pid;
+			const done = [host.start('echo'), host.start('echo')];
+			await Bun.sleep(100);
+			expect(alive()).toEqual([String(old)]);
+			await Promise.all(done);
+		});
+
+		test('a plugin turned off and on again runs, with a token that works', async () => {
+			await Promise.all([host.stop('echo'), host.start('echo')]);
+			await until(() => host.process('echo').state === 'running');
+			await flush();
+			expect(alive()).toEqual([String(host.process('echo').pid)]);
+			expect(liveTokens()).toBe(1);
+			expect((await get('/call?path=/auth/me')).status).toBe(200);
+		});
+
+		test('a plugin turned on and off again stays off, without a token', async () => {
+			await Promise.all([host.start('echo'), host.stop('echo')]);
+			await flush();
+			await Bun.sleep(300);
+			expect(host.process('echo').state).toBe('stopped');
+			expect(alive()).toEqual([]);
+			expect(liveTokens()).toBe(0);
+		});
+	});
+
 	test('a crashed plugin restarts with a new process and the log keeps its output', async () => {
 		addPlugin(db);
 		await host.start('echo');
@@ -191,6 +247,17 @@ describe('plugin host', () => {
 		expect(log.some((l) => /^\S+Z hello from echo$/.test(l))).toBe(true);
 		expect(log.some((l) => /^\S+Z \[err\] trouble from echo$/.test(l))).toBe(true);
 		expect(log.some((l) => l.includes('exited with code 3'))).toBe(true);
+	});
+
+	test('the log keeps the start of a line that is too long, and the lines after it', async () => {
+		addPlugin(db);
+		await host.start('echo');
+		await until(() => host.process('echo').state === 'running');
+		await get('/long-line?mb=4');
+		await until(() => host.log('echo').some((l) => l.endsWith('next line')));
+		const long = host.log('echo').filter((l) => l.includes('xxx'));
+		expect(long).toHaveLength(1);
+		expect(long[0]).toMatch(/^\S+Z x{8192}…$/);
 	});
 
 	test('a stopped plugin does not restart', async () => {
@@ -293,6 +360,29 @@ describe('plugin operations', () => {
 		expect(body.settings.find((s: any) => s.key === 'apiKey')).toEqual({ key: 'apiKey', value: null, secret: true, set: true, unreadable: false });
 		expect(body.settings.find((s: any) => s.key === 'greeting').value).toBe('yo');
 		expect((await call('GET', '/plugins/nope')).status).toBe(404);
+	});
+
+	test('a plugin installed with paths that are refused now still opens and turns off, without those paths', async () => {
+		const path = '/../elsewhere';
+		db.update(plugin)
+			.set({
+				enabled: true,
+				manifest: {
+					...manifest,
+					settings: [{ key: 'board', label: 'Board', type: 'select', optionsFrom: path }],
+					panels: [{ slot: 'issue.side', title: 'P', path }],
+					actions: [{ label: 'A', path }, { label: 'B', path: '/b' }]
+				}
+			})
+			.run();
+		const res = await call('GET', '/plugins/echo');
+		expect(res.status).toBe(200);
+		expect((await res.json()).manifest).toMatchObject({
+			settings: [{ key: 'board', label: 'Board', type: 'select' }],
+			panels: [],
+			actions: [{ label: 'B', path: '/b' }]
+		});
+		expect((await call('POST', '/plugins/echo/disable')).status).toBe(200);
 	});
 
 	test('plugins.settings refuses an unknown key and a value of the wrong type', async () => {

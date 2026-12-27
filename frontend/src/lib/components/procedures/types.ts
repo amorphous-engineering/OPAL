@@ -107,6 +107,7 @@ export function draftAsSnapshot(steps: ProcedureStep[]): {
 			estimatedDurationMinutes: s.estimatedDurationMinutes,
 			workcenterId: s.workcenterId,
 			signoffs: s.signoffs,
+			...(s.performer ? { performer: s.performer } : {}),
 			callouts: s.callouts,
 			dependsOn: s.dependsOn,
 			images: s.images.map((i) => ({ sha256: i.sha256, filename: i.filename, caption: i.caption })),

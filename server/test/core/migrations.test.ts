@@ -99,6 +99,17 @@ describe('applying migrations', () => {
 		expect((db.$client.query('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
 	});
 
+	// Drizzle writes `"__new_x"."column"` in the CHECKs of a table it rebuilds. The SQLite that macOS 27
+	// ships refuses to rename such a table, so a generated migration needs those prefixes taken out by hand.
+	test('no rebuilt table has a rule that names its temporary table', () => {
+		const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'));
+		const named = files.flatMap((f) => {
+			const lines = readFileSync(join(MIGRATIONS_DIR, f), 'utf8').split('\n');
+			return lines.flatMap((line, i) => (/["`]?__new_\w+["`]?\s*\./.test(line) ? [`${f}:${i + 1}`] : []));
+		});
+		expect(files.length).toBeGreaterThan(0);
+		expect(named).toEqual([]);
+	});
 });
 
 describe('the copy taken before an upgrade', () => {
@@ -162,6 +173,16 @@ describe('the copy taken before an upgrade', () => {
 		const db = new Database(path);
 		expect(db.query('SELECT status FROM execution').all()).toEqual([{ status: 'aborted' }]);
 		db.close();
+	});
+
+	test('an older program refuses a database a newer one upgraded, names the copy, and changes nothing', () => {
+		const { dir, path } = behind();
+		openDb(path).$client.close();
+		const applied = count(path, '__drizzle_migrations');
+		const copy = join(dir, copies(dir)[0]!);
+		expect(() => openDb(path, migrationsUpTo('0004_skip_required_gate'))).toThrow(copy);
+		expect(count(path, '__drizzle_migrations')).toBe(applied);
+		expect(copies(dir).length).toBe(1);
 	});
 
 	test('a failed copy says the database was left as it was and leaves no partial file', () => {

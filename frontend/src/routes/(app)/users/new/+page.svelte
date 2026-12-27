@@ -16,6 +16,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		busy = true;
 		error = null;
 		try {

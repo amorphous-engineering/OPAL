@@ -6,13 +6,14 @@ import { STOCK_ATTENTION_DAYS, type Qty, type StockRecord, formatQty } from '@op
 import { and, asc, eq, lte, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { part, stockRecord } from '../../db/schema/index.ts';
+import { stillHeld } from './genealogy.ts';
 import { balanceSql, lowStockPartIds, onHandByPart } from './ledger.ts';
 import { stockSelect, toStockRecord, today } from './records.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
 const DAY_MS = 86_400_000;
 
-/** Tooling records with a calibration date, split into overdue and due within `withinDays`. */
+/** Tooling we still have with a calibration date, split into overdue and due within `withinDays`. */
 export function calibrationReport(
 	ctx: DbCtx,
 	withinDays = STOCK_ATTENTION_DAYS,
@@ -29,10 +30,11 @@ export function calibrationReport(
 			)
 		)
 		.orderBy(asc(stockRecord.calibrationDueAt), asc(stockRecord.id))
-		.all();
+		.all()
+		.filter((r) => stillHeld(ctx.db, r.r.id));
 	return {
-		overdue: rows.filter((r) => r.r.calibrationDueAt! <= nowIso).map(toStockRecord),
-		dueSoon: rows.filter((r) => r.r.calibrationDueAt! > nowIso).map(toStockRecord)
+		overdue: rows.filter((r) => r.r.calibrationDueAt! <= nowIso).map((r) => toStockRecord(ctx, r)),
+		dueSoon: rows.filter((r) => r.r.calibrationDueAt! > nowIso).map((r) => toStockRecord(ctx, r))
 	};
 }
 
@@ -48,7 +50,7 @@ export function expiringStock(ctx: DbCtx, withinDays = STOCK_ATTENTION_DAYS): St
 		)
 		.orderBy(asc(stockRecord.expirationDate), asc(stockRecord.id))
 		.all()
-		.map(toStockRecord);
+		.map((r) => toStockRecord(ctx, r));
 }
 
 /** Parts whose total on hand is below the reorder point. */

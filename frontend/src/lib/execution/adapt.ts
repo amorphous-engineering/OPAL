@@ -58,7 +58,8 @@ const consumption = (c: ApiDocument['consumptions'][number]) => ({
 	location: c.location,
 	usage_type: c.usage,
 	step_execution_id: c.stepId,
-	step_number: c.stepNumber
+	step_number: c.stepNumber,
+	put_back: c.putBack
 });
 const attachment = (a: ApiDocument['attachments'][number]) => ({
 	id: a.id,
@@ -182,8 +183,10 @@ function op(o: DocOpOut): DocOp {
 				uom: x.uom
 			})),
 			can_release: o.redline.canRelease,
-			can_edit: o.redline.canEdit
+			can_edit: o.redline.canEdit,
+			can_delete: o.redline.canDelete
 		},
+		depends_on: o.dependsOn,
 		waiting_on_ops: o.waitingOnOps,
 		holds: o.holds.map(hold),
 		open_ncs: o.openNcs.map((n) => ({ id: n.id, issue_number: n.issueNumber, title: n.title })),
@@ -289,6 +292,7 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 				uom: k.uom,
 				qty_required: num(k.qtyRequired),
 				qty_consumed: num(k.qtyConsumed),
+				qty_kit_left: num(k.qtyKitLeft),
 				added_by: k.addedBy
 			})),
 			struck: d.kit.struck.map((k) => ({
@@ -301,6 +305,13 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 				step_number: k.stepNumber,
 				redline: k.redline,
 				redline_order: k.redlineStepId
+			})),
+			tooling: d.kit.tooling.map((k) => ({
+				part_id: k.partId,
+				part_number: k.partNumber,
+				part_name: k.partName,
+				uom: k.uom,
+				quantity: num(k.quantity)
 			})),
 			unplanned: d.kit.unplanned.map((k) => ({
 				part_id: k.partId,
@@ -355,7 +366,12 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 
 export function adaptState(s: ApiState): ExecutionState {
 	return {
-		instance: { id: s.execution.id, status: s.execution.status, progress: s.execution.progress },
+		instance: {
+			id: s.execution.id,
+			status: s.execution.status,
+			progress: s.execution.progress,
+			updated_at: s.execution.updatedAt
+		},
 		steps: s.steps.map((x) => ({
 			order: x.id,
 			status: x.status,
@@ -369,8 +385,11 @@ export function adaptState(s: ApiState): ExecutionState {
 			attachments: x.attachments,
 			consumed: x.consumed,
 			units: x.units,
-			notes: x.notes
+			notes: x.notes,
+			signed: x.signed,
+			redline: x.redline
 		})),
+		stock_moves: s.stockMoves,
 		roster: s.roster.map(rosterEntry),
 		holds: s.holds.map(holdSummary),
 		issue_count: s.issueCount,

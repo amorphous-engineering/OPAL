@@ -20,7 +20,8 @@
 
 	async function commit() {
 		if (!editing || busy) return;
-		const next = draft.trim();
+		// A number input binds a number, or null once it is cleared.
+		const next = String(draft ?? '').trim();
 		if (!/^\d+(\.\d{1,4})?$/.test(next) || Number(next) <= 0 || Number(next) === Number(value)) {
 			editing = false;
 			return;

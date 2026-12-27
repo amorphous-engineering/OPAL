@@ -1,6 +1,9 @@
 /**
  * Imperative confirmation. Consequence sentences live only here and in errors
  * (voice rule 2): `if (await confirm({ title, body, action: 'DELETE' })) ...`
+ *
+ * Any navigation answers no (ConfirmHost), so after a yes the page still shows the record that the
+ * dialog named, and the caller may read it then.
  */
 export interface ConfirmOptions {
 	title: string;

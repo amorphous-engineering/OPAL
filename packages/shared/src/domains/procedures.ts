@@ -299,13 +299,22 @@ export const zProcedureSnapshot = z.object({
 		/** The project the procedure belonged to at publish time. */
 		projectId: z.number().int(),
 		name: z.string(),
+		/** Markdown. Inline images point at `/api/blobs/<sha256>`. */
 		description: z.string().nullable(),
 		procedureType: z.enum(PROCEDURE_TYPES)
 	}),
 	/** Document order. */
 	steps: z.array(zSnapshotStep),
-	/** Parts consumed by the procedure as a whole. */
-	kit: z.array(z.object({ partId: z.number().int(), quantity: zQty })),
+	/** Parts the procedure needs as a whole. */
+	kit: z.array(
+		z.object({
+			partId: z.number().int(),
+			quantity: zQty,
+			/** Absent on a consumed line, and in versions published before the snapshot held it. */
+			usage: z.enum(KIT_USAGES).optional(),
+			notes: z.string().optional()
+		})
+	),
 	/** Parts the procedure produces. */
 	outputs: z.array(z.object({ partId: z.number().int(), quantity: zQty }))
 });
@@ -366,7 +375,9 @@ export const zPartDiff = z.object({
 	name: z.string().nullable(),
 	status: z.enum(['added', 'removed', 'modified']),
 	quantityA: zQty.nullable(),
-	quantityB: zQty.nullable()
+	quantityB: zQty.nullable(),
+	/** Old and new use and notes of a kit line, when they differ. */
+	changes: z.record(z.string(), z.object({ a: z.string().nullable(), b: z.string().nullable() })).optional()
 });
 export type PartDiff = z.infer<typeof zPartDiff>;
 
@@ -404,7 +415,8 @@ const CALLOUTS_GUIDE =
 	'On the sub-step it governs; on an OP only when it holds for every step of it. The hazard and how to avoid it, no action. Use few.';
 const DATA_GUIDE =
 	'Values to record: a reading, a torque, a serial number, a photo. A number takes a unit (procedures_guide lists the codes) and, where the source gives a limit, a spec. ' +
-	'Completing the step already records that it was done, so no yes or no field for "confirmed" or "checked".';
+	'Completing the step already records that it was done, so no yes or no field for "confirmed" or "checked". ' +
+	'On the sub-step that produces the value, never on an OP that has sub-steps.';
 const SIGNOFFS_GUIDE =
 	'Leave out unless the source or the person asks for an inspection or a witness: every step is already stamped with who completed it. ' +
 	'Each slot is a role or null. Labels come from the position: Primary buyoff, then Secondary buyoff.';
@@ -418,6 +430,7 @@ const KIT_USAGE_GUIDE = 'consume: the part is used up or installed. tooling: the
 /** Fields an author sets on a step. `null` clears a nullable field; absent leaves it alone. */
 const stepFields = {
 	instructions: z.string().max(MAX_MARKDOWN).nullable().optional().describe(INSTRUCTIONS_GUIDE),
+	/** Not on an OP with sub-steps: its steps record the data. */
 	dataSchema: zProcedureDataSchema.nullable().optional().describe(DATA_GUIDE),
 	estimatedDurationMinutes: z.number().int().min(1).nullable().optional().describe(DURATION_GUIDE),
 	/** Replace the slots. Null resets to the default (a leaf: Primary buyoff; an OP with sub-steps: none). */
@@ -584,7 +597,7 @@ const steps = {
 		method: 'POST',
 		path: '/procedures/:id/steps/:stepId/move',
 		summary:
-			'Move a step to an index among the children of parentId (null: among the OPs). An OP with sub-steps stays top-level. Moving an OP under another OP drops its op dependencies.',
+			'Move a step to an index among the children of parentId (null: among the OPs). An OP with sub-steps or unit slots stays top-level. Moving an OP under another OP drops its op dependencies.',
 		input: z.object({
 			id: zId,
 			stepId: zId,
@@ -707,7 +720,7 @@ const kit = {
 		name: 'procedures.kit.list',
 		method: 'GET',
 		path: '/procedures/:id/kit',
-		summary: 'Parts the procedure consumes as a whole, with stock on hand.',
+		summary: 'Parts the procedure needs as a whole, with stock on hand.',
 		input: zProcedureId,
 		output: z.array(zProcedureKitItem),
 		access: 'signed-in',
@@ -727,7 +740,7 @@ const kit = {
 		name: 'procedures.kit.update',
 		method: 'PATCH',
 		path: '/procedures/:id/kit/:kitId',
-		summary: 'Change the quantity of a kit line.',
+		summary: 'Change quantity, usage or notes of a kit line.',
 		input: z.object({
 			id: zId,
 			kitId: zId,
@@ -833,7 +846,7 @@ const versions = {
 		method: 'POST',
 		path: '/procedures/:id/publish',
 		summary:
-			'Freeze the draft as a new immutable version and release the procedure. Refused with no steps, when the kit or outputs hold draft parts, and on an obsolete procedure. Needs a person: an agent prepares the draft, a person publishes it.',
+			'Freeze the draft as a new immutable version and release the procedure. Refused with no steps, with data fields on an OP that has sub-steps, when the kit or outputs hold draft parts, and on an obsolete procedure. Needs a person: an agent prepares the draft, a person publishes it.',
 		input: z.object({ id: zId, changeNote: z.string().max(2000).nullable().optional() }),
 		output: zProcedureVersion,
 		access: 'signed-in',
@@ -981,7 +994,7 @@ export const procedures = {
 		name: 'procedures.delete',
 		method: 'DELETE',
 		path: '/procedures/:id',
-		summary: 'Delete a procedure that was never published. A published one becomes obsolete instead.',
+		summary: 'Delete a procedure that was never published. Refused while an issue or a dataset names it. A published one becomes obsolete instead.',
 		input: zProcedureId,
 		output: zOk,
 		access: 'signed-in',

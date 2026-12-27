@@ -14,12 +14,14 @@ import {
 	now,
 	QTY_SCALE
 } from '@opal/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, like, lte, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, inArray, isNotNull, like, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
-import { auditLog, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
+import { auditLog, execution, executionOutput, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
-import { getProjectConfig, getTier, levelDefaults } from '../org/project.ts';
+import { getProjectConfig, getTier, levelDefaults, numbersFor } from '../org/project.ts';
 import { nextDesignator, nextSerial } from '../designators.ts';
+import { stillHeld } from './genealogy.ts';
+import { textMatch } from '../platform/search.ts';
 import {
 	type NewMove,
 	balanceSql,
@@ -74,9 +76,11 @@ interface Joined {
 	lastCountedAt: string | null;
 }
 
-export function toStockRecord(j: Joined): StockRecord {
+export function toStockRecord(ctx: DbCtx, j: Joined): StockRecord {
 	const { r, p } = j;
 	const daysUntil = r.expirationDate ? daysBetween(today(), r.expirationDate) : null;
+	// A tool that left stock is never due. One installed in a unit is in use and still is.
+	const due = calibrationStatus(p.isTooling, r.calibrationDueAt);
 	return {
 		id: r.id,
 		opalNumber: r.opalNumber,
@@ -99,7 +103,7 @@ export function toStockRecord(j: Joined): StockRecord {
 		lastCountedAt: j.lastCountedAt,
 		lastCalibratedAt: r.lastCalibratedAt,
 		calibrationDueAt: r.calibrationDueAt,
-		calibrationStatus: calibrationStatus(p.isTooling, r.calibrationDueAt),
+		calibrationStatus: due && (j.balance > 0 || stillHeld(ctx.db, r.id)) ? due : null,
 		createdAt: r.createdAt,
 		updatedAt: r.updatedAt
 	};
@@ -115,13 +119,13 @@ export function stockSelect(ctx: DbCtx) {
 export function getStock(ctx: DbCtx, id: number): StockRecord {
 	const row = stockSelect(ctx).where(eq(stockRecord.id, id)).get();
 	if (!row) throw notFound('Stock record');
-	return toStockRecord(row);
+	return toStockRecord(ctx, row);
 }
 
 export function getStockByOpal(ctx: DbCtx, opalNumber: string): StockRecord {
 	const row = stockSelect(ctx).where(eq(stockRecord.opalNumber, opalNumber)).get();
 	if (!row) throw notFound(`Stock record ${opalNumber}`);
-	return toStockRecord(row);
+	return toStockRecord(ctx, row);
 }
 
 /** The raw row for an OPAL number; throws 404. */
@@ -143,6 +147,16 @@ export function partById(ctx: DbCtx, id: number): PartRow {
 	return row;
 }
 
+/**
+ * A lot someone sent for a record, trimmed. A built record's lot is its work order number, which is
+ * stored at full width and shown shorter: any width of it is the lot the record has. Other text
+ * stays as written, because a supplier's lot may look like one of our numbers.
+ */
+export function lotFor(ctx: DbCtx, typed: string | null | undefined, current: string | null): string | null {
+	const lot = typed?.trim() || null;
+	return lot !== null && current !== null && numbersFor(ctx.db).canonical(lot) === current ? current : lot;
+}
+
 // ---- lists ----
 
 export interface StockFilters {
@@ -161,34 +175,43 @@ export interface StockFilters {
 
 const never = sql`1 = 0`;
 
+/** Tooling we still have whose calibration is overdue. */
+function calibrationOverdueIds(ctx: DbCtx, at: string): number[] {
+	return ctx.db
+		.select({ id: stockRecord.id })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(and(eq(part.isTooling, true), lte(stockRecord.calibrationDueAt, at)))
+		.all()
+		.map((r) => r.id)
+		.filter((id) => stillHeld(ctx.db, id));
+}
+
 function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 	const nowIso = now();
 	const conds: (SQL | undefined)[] = [
-		f.partId ? eq(stockRecord.partId, f.partId) : undefined,
+		f.partId ? eq(part.id, f.partId) : undefined,
 		f.location ? eq(stockRecord.location, f.location) : undefined,
-		f.lotNumber ? eq(stockRecord.lotNumber, f.lotNumber) : undefined,
-		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined
+		f.lotNumber ? inArray(stockRecord.lotNumber, [f.lotNumber, numbersFor(ctx.db).canonical(f.lotNumber)]) : undefined,
+		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined,
+		textMatch(
+			ctx.db,
+			f.q,
+			stockRecord.opalNumber,
+			stockRecord.lotNumber,
+			stockRecord.serialNumber,
+			stockRecord.alias,
+			stockRecord.location,
+			part.name,
+			part.internalPn,
+			part.externalPn
+		)
 	];
-	if (f.q?.trim()) {
-		const term = `%${f.q.trim()}%`;
-		conds.push(
-			or(
-				like(stockRecord.opalNumber, term),
-				like(stockRecord.lotNumber, term),
-				like(stockRecord.serialNumber, term),
-				like(stockRecord.alias, term),
-				like(stockRecord.location, term),
-				like(part.name, term),
-				like(part.internalPn, term),
-				like(part.externalPn, term)
-			)
-		);
-	}
 	if (f.hasStock === true) conds.push(sql`${balanceSql} > 0`);
 	if (f.hasStock === false) conds.push(sql`${balanceSql} <= 0`);
 	if (f.lowStock) {
 		const ids = lowStockPartIds(ctx);
-		conds.push(ids.length ? inArray(stockRecord.partId, ids) : never);
+		conds.push(ids.length ? inArray(part.id, ids) : never);
 	}
 	if (f.expired) {
 		conds.push(sql`${stockRecord.expirationDate} IS NOT NULL`, sql`${stockRecord.expirationDate} < ${today()}`);
@@ -198,16 +221,15 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 			lte(stockRecord.expirationDate, today(STOCK_ATTENTION_DAYS))
 		);
 	}
-	const calOverdue = and(
-		eq(part.isTooling, true),
-		sql`${stockRecord.calibrationDueAt} IS NOT NULL`,
-		lte(stockRecord.calibrationDueAt, nowIso)
-	);
-	if (f.calibrationOverdue) conds.push(calOverdue);
+	const calOverdue = () => {
+		const ids = calibrationOverdueIds(ctx, nowIso);
+		return ids.length ? inArray(stockRecord.id, ids) : never;
+	};
+	if (f.calibrationOverdue) conds.push(calOverdue());
 	if (f.attention) {
 		conds.push(
 			or(
-				calOverdue,
+				calOverdue(),
 				and(
 					sql`${balanceSql} > 0`,
 					sql`${stockRecord.expirationDate} IS NOT NULL`,
@@ -259,7 +281,7 @@ export function listStock(
 		.offset(offset)
 		.all();
 	return {
-		items: rows.map(toStockRecord),
+		items: rows.map((r) => toStockRecord(ctx, r)),
 		next: offset + rows.length < total ? String(offset + rows.length) : null,
 		total
 	};
@@ -274,7 +296,8 @@ export function stockByPart(
 		order: 'asc' | 'desc';
 	}
 ) {
-	const where = stockWhere(ctx, input);
+	// Low stock is a fact about a part: one that was never received has no record and is the lowest.
+	const where = and(stockWhere(ctx, input), input.lowStock ? undefined : isNotNull(stockRecord.id));
 	const qtySum = sql<number>`COALESCE(SUM(${balanceSql}), 0)`;
 	const count = sql<number>`COUNT(${stockRecord.id})`;
 	const sortCol = { part: part.internalPn, name: part.name, quantity: qtySum, recordCount: count }[
@@ -285,14 +308,14 @@ export function stockByPart(
 	const total =
 		ctx.db
 			.select({ n: sql<number>`COUNT(DISTINCT ${part.id})` })
-			.from(stockRecord)
-			.innerJoin(part, eq(part.id, stockRecord.partId))
+			.from(part)
+			.leftJoin(stockRecord, eq(stockRecord.partId, part.id))
 			.where(where)
 			.get()?.n ?? 0;
 	const rows = ctx.db
 		.select({ p: part, qty: qtySum, n: count })
-		.from(stockRecord)
-		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.from(part)
+		.leftJoin(stockRecord, eq(stockRecord.partId, part.id))
 		.where(where)
 		.groupBy(part.id)
 		.orderBy(dir(sortCol), asc(part.id))
@@ -378,11 +401,42 @@ export interface NewStockRecord {
 	serialNumber?: string | null;
 	alias?: string | null;
 	expirationDate?: string | null;
+	lastCalibratedAt?: string | null;
+	calibrationDueAt?: string | null;
 	sourceType: StockSource;
+}
+
+/** Will a work order still book this record as its output? A void or closed-short order makes nothing more. */
+function reservedForOrder(ctx: Ctx, stockId: number): boolean {
+	const moved = ctx.db.select({ id: stockMove.id }).from(stockMove).where(eq(stockMove.stockId, stockId)).get();
+	if (moved) return false;
+	const order = ctx.db
+		.select({ id: execution.id })
+		.from(executionOutput)
+		.innerJoin(execution, eq(execution.id, executionOutput.executionId))
+		.where(and(eq(executionOutput.stockId, stockId), notInArray(execution.status, ['void', 'closed_short'])))
+		.get();
+	return order !== undefined;
+}
+
+/**
+ * One serial names one unit of its part. A unit holds its serial while we still have it, or while it
+ * is reserved for a work order. One that left stock gives it up, so the same unit can be received again.
+ */
+function assertSerialFree(ctx: Ctx, partId: number, serial: string): void {
+	const holder = ctx.db
+		.select({ id: stockRecord.id, opalNumber: stockRecord.opalNumber })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(and(eq(part.id, partId), eq(part.trackingType, 'serialized'), eq(stockRecord.serialNumber, serial)))
+		.all()
+		.find((r) => stillHeld(ctx.db, r.id) || reservedForOrder(ctx, r.id));
+	if (holder) throw invalid('serialNumber', `${holder.opalNumber} of this part already has serial ${serial}`);
 }
 
 /** A stock record with an OPAL number and no moves yet: the balance is zero until one is written. */
 export function createStockRecord(ctx: Ctx, input: NewStockRecord): StockRow {
+	if (input.serialNumber) assertSerialFree(ctx, input.partId, input.serialNumber);
 	return insert(ctx, stockRecord, {
 		partId: input.partId,
 		opalNumber: nextDesignator(ctx, 'OPAL'),
@@ -391,7 +445,9 @@ export function createStockRecord(ctx: Ctx, input: NewStockRecord): StockRow {
 		serialNumber: input.serialNumber ?? null,
 		alias: input.alias ?? null,
 		sourceType: input.sourceType,
-		expirationDate: input.expirationDate ?? null
+		expirationDate: input.expirationDate ?? null,
+		lastCalibratedAt: input.lastCalibratedAt ?? null,
+		calibrationDueAt: input.calibrationDueAt ?? null
 	});
 }
 
@@ -525,11 +581,12 @@ export function correctStock(
 	if (!why) throw invalid('reason', 'Give a reason');
 	const rec = recordById(ctx, id);
 	const set: Partial<typeof stockRecord.$inferInsert> = {};
-	if (patch.lotNumber !== undefined && (patch.lotNumber?.trim() || null) !== rec.lotNumber) {
-		set.lotNumber = patch.lotNumber?.trim() || null;
-	}
-	if (patch.serialNumber !== undefined && (patch.serialNumber?.trim() || null) !== rec.serialNumber) {
-		set.serialNumber = patch.serialNumber?.trim() || null;
+	const lot = lotFor(ctx, patch.lotNumber, rec.lotNumber);
+	if (patch.lotNumber !== undefined && lot !== rec.lotNumber) set.lotNumber = lot;
+	const serial = patch.serialNumber?.trim() || null;
+	if (patch.serialNumber !== undefined && serial !== rec.serialNumber) {
+		if (serial) assertSerialFree(ctx, rec.partId, serial);
+		set.serialNumber = serial;
 	}
 	if (patch.expirationDate !== undefined && patch.expirationDate !== rec.expirationDate) {
 		set.expirationDate = patch.expirationDate;
@@ -595,7 +652,9 @@ export function partSummary(ctx: DbCtx, partId: number) {
 		.orderBy(stockRecord.id)
 		.all();
 	const total = rows.reduce((s, r) => s + r.balance, 0);
-	const dues = rows.map((r) => r.r.calibrationDueAt).filter((d): d is string => !!d);
+	const dues = rows
+		.filter((r) => p.isTooling && r.r.calibrationDueAt && stillHeld(ctx.db, r.r.id))
+		.map((r) => r.r.calibrationDueAt!);
 	const earliest = dues.length ? dues.reduce((a, b) => (a < b ? a : b)) : null;
 	return {
 		partId: p.id,

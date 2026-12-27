@@ -289,6 +289,14 @@
 		outline: 2px solid var(--ring);
 		outline-offset: -1px;
 	}
+	@media screen {
+		/* Scale the rem base smoothly on viewports larger than 1920x1080 (4K/5K/6K displays
+		   at 1x/low OS scale). Guarded by both vw and vh so ultrawides do not over-scale
+		   vertically; <=1920x1080 and print remain untouched at 100%. */
+		html {
+			font-size: clamp(100%, calc(40% + min(0.5vw, 0.8889vh)), 250%);
+		}
+	}
 	body {
 		/* Grayscale smoothing thins dark text on white; only dark mode uses it. */
 		@apply bg-background font-sans text-sm text-foreground dark:antialiased;

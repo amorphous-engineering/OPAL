@@ -30,8 +30,9 @@
 		return ok;
 	}
 
-	async function run(slot: number) {
-		if (!sign || busy !== null) return;
+	async function run(e: MouseEvent, slot: number) {
+		// The second click of a double click is not an attestation: the page moved under the pointer.
+		if (!sign || busy !== null || e.detail > 1) return;
 		busy = slot;
 		try {
 			await sign(step, slot);
@@ -85,7 +86,7 @@
 									variant={s.can_sign ? 'default' : 'outline'}
 									disabled={!s.can_sign || busy !== null}
 									class={cn(!s.can_sign && 'cursor-not-allowed')}
-									onclick={() => run(s.slot)}>SIGN OFF</Button
+									onclick={(e) => run(e, s.slot)}>SIGN OFF</Button
 								>
 							{/if}
 						</td>

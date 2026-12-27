@@ -45,7 +45,7 @@
 		<form
 			class={labelled
 				? 'grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2.5'
-				: 'border-t border-dotted px-3 py-1.5'}
+				: '-mt-1.5 border border-t-0 border-border bg-card px-3 py-1.5'}
 			onsubmit={add}
 		>
 			{#if labelled}<label class="label pt-1.5 text-foreground" for={boxId}>Notes</label>{/if}
@@ -167,12 +167,11 @@
 					</article>
 				{/each}
 			</div>
-			{@render box(false)}
 		</Section>
 	{/if}
-	{#if draft && !step.notes.length}
-		{@render box(true)}
-	{:else if !draft && !step.notes.length}
+	<!-- One box in one place: a first note from someone else must not redraw it under the typing. -->
+	{@render box(!step.notes.length)}
+	{#if !draft && !step.notes.length}
 		<EmptyLine label="Execution notes" />
 	{/if}
 </div>

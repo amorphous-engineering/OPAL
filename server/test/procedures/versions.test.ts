@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { zProcedureSnapshot } from '@opal/shared';
+import { now, zProcedureSnapshot } from '@opal/shared';
 import { eq } from 'drizzle-orm';
-import { attachment, procedureVersion } from '../../src/db/schema/index.ts';
+import { attachment, procedureStep, procedureVersion } from '../../src/db/schema/index.ts';
 import { snapshotFromLegacy } from '../../src/services/procedures/snapshot.ts';
 import { existsSync } from 'node:fs';
 import { blobPath, purgeOrphanBlobs } from '../../src/services/platform/attachments.ts';
@@ -55,6 +55,34 @@ describe('publishing', () => {
 		expect(blocked.json.message).toContain(draftPart.internalPn);
 		await s.ok('POST', `/parts/${draftPart.id}/activate`, { cause: 'test' });
 		expect((await s.call('POST', `/procedures/${p.id}/publish`, {})).status).toBe(200);
+	});
+
+	test('a draft with units on a sub-step cannot be published', async () => {
+		const s = await setup();
+		const p = await s.proc('Launch');
+		const rocket = await s.part('Rocket');
+		const { a } = await s.tree(p.id);
+		// An older server let an OP with units move under another OP.
+		s.db.update(procedureStep).set({ units: [{ key: 'rocket', label: 'Rocket', partId: rocket.id, required: true }] }).where(eq(procedureStep.id, a.id)).run();
+		const r = await s.call('POST', `/procedures/${p.id}/publish`, {});
+		expect([r.status, r.json.error]).toEqual([409, 'units_on_op']);
+		expect(r.json.message).toContain('1.1');
+	});
+
+	test('a draft with data fields on an OP that has steps cannot be published until they are removed', async () => {
+		const s = await setup();
+		const p = await s.proc('Data on an OP');
+		const { op1 } = await s.tree(p.id);
+		// An older server let an OP with data fields get steps.
+		const field = (name: string) => ({ name, type: 'text' as const });
+		s.db.update(procedureStep).set({ dataSchema: { fields: [field('a'), field('b')] } }).where(eq(procedureStep.id, op1.id)).run();
+		const r = await s.call('POST', `/procedures/${p.id}/publish`, {});
+		expect([r.status, r.json.error]).toEqual([409, 'op_has_data']);
+		expect(r.json.message).toContain('OP 1');
+		// The editor removes one field at a time.
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op1.id}`, { dataSchema: { fields: [field('b')] } });
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op1.id}`, { dataSchema: null });
+		await s.ok('POST', `/procedures/${p.id}/publish`, {});
 	});
 
 	test('the snapshot matches the shared schema and holds everything execution needs', async () => {
@@ -172,6 +200,67 @@ describe('unpublished changes', () => {
 		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
 	});
 
+	test('restore gives a new id to a step whose id a step of another procedure holds', async () => {
+		const s = await setup();
+		const p = await s.proc('Shared ids');
+		const { op1, op2, a, b } = await s.tree(p.id);
+		const nut = await s.part('Nut');
+		await s.ok('POST', `/procedures/${p.id}/steps/${a.id}/kit`, { partId: nut.id, quantity: '2' });
+		await s.ok('PUT', `/procedures/${p.id}/steps/${op2.id}/dependencies`, { dependsOn: [op1.id] });
+		await s.upload(p.id, a.id, s.png(), 'cap');
+		const v = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		const numbers = await s.numbers(p.id);
+		for (const id of [op1.id, op2.id]) await s.ok('DELETE', `/procedures/${p.id}/steps/${id}`);
+		// 1.x gave the ids of deleted steps to later steps.
+		const other = await s.proc('Later');
+		const at = now();
+		for (const [position, id] of [op1.id, a.id].entries()) {
+			s.db.insert(procedureStep).values({ id, procedureId: other.id, title: 'Later step', position, createdAt: at, updatedAt: at }).run();
+		}
+
+		await s.ok('POST', `/procedures/${p.id}/versions/${v.id}/restore`);
+		expect(await s.numbers(p.id)).toEqual(numbers);
+		const draft = await s.draft(p.id);
+		const [first, step, kept, second] = draft;
+		expect(new Set([first.id, step.id, op1.id, a.id]).size).toBe(4);
+		expect([kept.id, second.id]).toEqual([b.id, op2.id]);
+		expect([step.parentId, kept.parentId, second.dependsOn]).toEqual([first.id, first.id, [first.id]]);
+		expect(step.kit[0].partId).toBe(nut.id);
+		expect(step.images.map((i: any) => i.caption)).toEqual(['cap']);
+		expect((await s.draft(other.id)).map((x) => [x.id, x.title])).toEqual([[op1.id, 'Later step'], [a.id, 'Later step']]);
+	});
+
+	test('a procedure kit line keeps its use and its notes through publish and restore', async () => {
+		const s = await setup();
+		const p = await s.proc('Tools');
+		await s.step(p.id, 'Torque');
+		const wrench = await s.part('Torque wrench');
+		const nut = await s.part('Nut');
+		await s.ok('POST', `/procedures/${p.id}/kit`, { partId: nut.id, quantity: '4' });
+		const line = await s.ok('POST', `/procedures/${p.id}/kit`, { partId: wrench.id, quantity: '1' });
+		const v1 = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		await s.ok('PATCH', `/procedures/${p.id}/kit/${line.id}`, { usage: 'tooling', notes: 'calibrated' });
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(true);
+
+		const v2 = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		expect((await s.ok('GET', `/procedures/versions/${v2.id}`)).snapshot.kit).toEqual([
+			{ partId: nut.id, quantity: '4' },
+			{ partId: wrench.id, quantity: '1', usage: 'tooling', notes: 'calibrated' }
+		]);
+		expect((await s.ok('GET', `/procedures/${p.id}/versions/${v1.id}/diff/${v2.id}`)).kit).toEqual([
+			expect.objectContaining({
+				partId: wrench.id,
+				status: 'modified',
+				changes: { usage: { a: 'consume', b: 'tooling' }, notes: { a: null, b: 'calibrated' } }
+			})
+		]);
+
+		await s.ok('DELETE', `/procedures/${p.id}/kit/${line.id}`);
+		const restored = await s.ok('POST', `/procedures/${p.id}/versions/${v2.id}/restore`);
+		expect(restored.unpublishedChanges).toBe(false);
+		expect((await s.ok('GET', `/procedures/${p.id}/kit`)).find((k: any) => k.partId === wrench.id)).toMatchObject({ usage: 'tooling', notes: 'calibrated' });
+	});
+
 	test('restore keeps the status and current version', async () => {
 		const s = await setup();
 		const { id, version } = await s.published('Keep');
@@ -273,6 +362,33 @@ describe('images in snapshots', () => {
 		const v = await s.ok('POST', `/procedures/${p.id}/publish`, {});
 		const text = (await s.ok('GET', `/procedures/versions/${v.id}`)).snapshot.steps[0].instructions;
 		expect(text).toBe(`See ![fig](/api/blobs/${up.sha256}) and [x](/api/attachments/999/download)`);
+	});
+
+	test('a picture in the description of a version stays when its attachment is removed', async () => {
+		const s = await setup();
+		const p = await s.proc('Described');
+		await s.step(p.id, 'Read');
+		const form = new FormData();
+		form.set('file', s.png());
+		form.set('ownerType', 'procedure');
+		form.set('ownerId', String(p.id));
+		form.set('kind', 'inline');
+		const up = (await (await s.app.request('/api/attachments', { method: 'POST', body: form })).json()) as any;
+		const description = `![fig](/api/attachments/${up.id}/download)`;
+		await s.ok('PATCH', `/procedures/${p.id}`, { description });
+		const v = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		const snap = (await s.ok('GET', `/procedures/versions/${v.id}`)).snapshot;
+		expect(snap.procedure.description).toBe(`![fig](/api/blobs/${up.sha256})`);
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
+
+		// A version published with the attachment link still reads the same as its draft.
+		const row = s.db.select().from(procedureVersion).where(eq(procedureVersion.id, v.id)).get()!;
+		s.db.update(procedureVersion).set({ content: { ...row.content, procedure: { ...row.content.procedure, description } } }).where(eq(procedureVersion.id, v.id)).run();
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
+
+		await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		await s.ok('DELETE', `/attachments/${up.id}`);
+		expect((await s.app.request(`/api/blobs/${up.sha256}`)).status).toBe(200);
 	});
 });
 

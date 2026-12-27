@@ -160,6 +160,45 @@ describe('reading and editing', () => {
 	});
 });
 
+describe('the kit check of the cut preview', () => {
+	test('a part in the procedure kit and in a step kit needs stock for both', async () => {
+		const t = await setup();
+		const screw = await t.bulk('Screw');
+		const p = await t.proc('Kitted');
+		const s = await t.step(p.id, 'A');
+		await t.ok('POST', `/procedures/${p.id}/kit`, { partId: screw.id, quantity: '4' });
+		await t.ok('POST', `/procedures/${p.id}/steps/${s.id}/kit`, { partId: screw.id, quantity: '4' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		await t.stock(screw.id, '5');
+		const preview = () => t.ok('GET', `/executions/preview?procedureId=${p.id}&quantity=1`);
+		const short = await preview();
+		expect(short.allAvailable).toBe(false);
+		expect(short.kit[0]).toMatchObject({ required: '4', available: '5', isAvailable: true });
+		expect(short.stepKit[0]).toMatchObject({ required: '4', available: '1', isAvailable: false });
+		await t.stock(screw.id, '3');
+		expect((await preview()).allAvailable).toBe(true);
+	});
+
+	test('one tool is enough for every step and work order that uses it; a step that uses two needs two', async () => {
+		const t = await setup();
+		const wrench = await t.bulk('Wrench');
+		const p = await t.proc('Torqued');
+		const lines: { s: number; id: number }[] = [];
+		for (const title of ['A', 'B']) {
+			const s = await t.step(p.id, title);
+			const k = await t.ok('POST', `/procedures/${p.id}/steps/${s.id}/kit`, { partId: wrench.id, quantity: '1', usage: 'tooling' });
+			lines.push({ s: s.id, id: k.id });
+		}
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		await t.stock(wrench.id, '1');
+		const preview = () => t.ok('GET', `/executions/preview?procedureId=${p.id}&quantity=3`);
+		expect((await preview()).stepKit).toEqual([expect.objectContaining({ perWorkOrder: '1', required: '1', isAvailable: true })]);
+		await t.ok('PATCH', `/procedures/${p.id}/steps/${lines[1]!.s}/kit/${lines[1]!.id}`, { quantity: '2' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		expect((await preview()).stepKit).toEqual([expect.objectContaining({ required: '2', isAvailable: false })]);
+	});
+});
+
 describe('derived status', () => {
 	test('the first completed step moves the execution to in work and starts the clock', async () => {
 		const t = await setup();
@@ -211,6 +250,22 @@ describe('derived status', () => {
 		const e = await t.cut(p.id);
 		await t.complete(e.id, '1');
 		expect((await t.get(e.id)).status).toBe('completed');
+	});
+
+	test('a contingency OP that was started is finished or skipped before the work order completes', async () => {
+		const t = await setup();
+		const p = await t.proc('Contingent');
+		await t.step(p.id, 'Main');
+		const c = await t.step(p.id, 'Safe the stand', { isContingency: true });
+		await t.step(p.id, 'Close valve', { parentId: c.id });
+		await t.step(p.id, 'Vent', { parentId: c.id });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		await t.complete(e.id, 'C901.1');
+		expect((await t.complete(e.id, '1')).json.executionCompleted).toBe(false);
+		expect((await t.complete(e.id, 'C901.2')).json.executionCompleted).toBe(true);
+		const untouched = await t.cut(p.id);
+		expect((await t.complete(untouched.id, '1')).json.executionCompleted).toBe(true);
 	});
 });
 

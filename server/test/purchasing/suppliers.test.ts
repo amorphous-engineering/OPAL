@@ -112,6 +112,26 @@ describe('supplier catalog', () => {
 		expect(rows.map((r: { vendorPn: string }) => r.vendorPn)).toEqual(['SB-002', 'SA-001']);
 	});
 
+	test('a part has one preferred supplier: preferring another, or adding one as preferred, replaces it', async () => {
+		const s = await setup();
+		const [a, b, c] = [await mkSupplier(s, 'A'), await mkSupplier(s, 'B'), await mkSupplier(s, 'C')];
+		const p = makePart(s.db);
+		const other = makePart(s.db);
+		const preferred = async (partId: number) =>
+			(await s.call('GET', `/parts/${partId}/suppliers`)).body
+				.filter((r: { isPreferred: boolean }) => r.isPreferred)
+				.map((r: { supplierName: string }) => r.supplierName);
+		await s.call('POST', `/suppliers/${a.id}/parts`, { partId: p.id, vendorPn: 'A1', isPreferred: true });
+		await s.call('POST', `/suppliers/${a.id}/parts`, { partId: other.id, vendorPn: 'A2', isPreferred: true });
+		const entry = (await s.call('POST', `/suppliers/${b.id}/parts`, { partId: p.id, vendorPn: 'B1' })).body;
+		expect(await preferred(p.id)).toEqual(['A']);
+		await s.call('PATCH', `/suppliers/${b.id}/parts/${entry.id}`, { isPreferred: true });
+		expect(await preferred(p.id)).toEqual(['B']);
+		await s.call('POST', `/suppliers/${c.id}/parts`, { partId: p.id, vendorPn: 'C1', isPreferred: true });
+		expect(await preferred(p.id)).toEqual(['C']);
+		expect(await preferred(other.id)).toEqual(['A']);
+	});
+
 	test('the last unit cost comes from the supplier\'s most recent order line with a cost', async () => {
 		const s = await setup();
 		const sup = await mkSupplier(s, 'Costly');

@@ -87,7 +87,11 @@
 	let assemblyQty = $state('1');
 	let description = $state(s0?.description ?? '');
 	// The schema's defaults fill a new part; a variant keeps its source's values.
-	let metaVals = $state(metaValues(schema0.customFields, s0?.metadata ?? null, (f) => f.default));
+	let metaVals = $state(
+		s0
+			? metaValues(schema0.customFields, s0.metadata)
+			: metaValues(schema0.customFields, null, (f) => f.default)
+	);
 
 	let preview = $state<{ partNumber: string; tier: number } | null>(null);
 	let busy = $state(false);
@@ -126,10 +130,13 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = null;
 		if (tier === null) return (error = 'Select a tier');
 		if (!name.trim()) return (error = 'Name is required');
 		busy = true;
+		// A number input binds a number, or null once it is cleared.
+		const interval = String(calibration ?? '').trim();
 		try {
 			const fields = {
 				externalPn: externalPn.trim() || null,
@@ -141,8 +148,8 @@
 				procurement,
 				reorderPoint: String(reorder).trim() === '' ? null : String(reorder).trim(),
 				isTooling: tooling,
-				calibrationIntervalDays: tooling && calibration.trim() ? Number(calibration) : null,
-				metadata: buildMetadata(schema0.customFields, metaVals)
+				calibrationIntervalDays: tooling && interval ? Number(interval) : null,
+				metadata: buildMetadata(schema0.customFields, metaVals, s0?.metadata)
 			};
 			if (variantMode) {
 				const created = await opal.parts.variants.create({

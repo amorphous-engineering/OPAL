@@ -9,7 +9,7 @@ import * as roles from '../services/org/roles.ts';
 import * as system from '../services/org/system.ts';
 import * as users from '../services/org/users.ts';
 import * as workcenters from '../services/org/workcenters.ts';
-import { forbidden, notFound, OpalError } from '@opal/shared';
+import { conflict, forbidden, notFound, OpalError } from '@opal/shared';
 
 const c = contracts.org;
 
@@ -36,7 +36,15 @@ registerEntity(roleTable, {
 // deactivation is a stamp, and roles, project edits and user edits are authority or identity
 // that other records already rely on, so none of those register.
 for (const op of ['workcenters.create', 'workcenters.update'])
-	registerReversible(op, { revert: (ctx, rows) => revertRows(ctx, rows, { workcenter: workcenterTable }) });
+	registerReversible(op, {
+		// An update carries the stamp too: the page deactivates and activates through it.
+		authorize: (_ctx, rows) => {
+			const active = (v: unknown) => (v as { isActive?: boolean } | null)?.isActive;
+			if (rows.some((r) => r.action === 'update' && active(r.before) !== active(r.after)))
+				throw conflict('not_pencil', 'A workcenter that was activated or deactivated is on the record');
+		},
+		revert: (ctx, rows) => revertRows(ctx, rows, { workcenter: workcenterTable })
+	});
 registerSearchable({
 	type: 'project',
 	table: projectTable,

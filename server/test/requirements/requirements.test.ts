@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { auditLog, partRequirement, requirement } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, partRequirement, requirement } from '../../src/db/schema/index.ts';
+import { today } from '../../src/services/inventory/index.ts';
 import { PROJECT_CONFIG_KEY } from '../../src/services/org/project.ts';
 import { setSetting } from '../../src/services/org/settings.ts';
 import { GOOD, setup } from './helpers.ts';
 import { createTestProject } from '../helpers/project.ts'; // added by projects
 
+/** A due date as the form stores it. */
+const due = (days: number) => `${today(days)}T00:00:00Z`;
 const iso = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
 
 describe('creating and editing', () => {
@@ -204,6 +207,24 @@ describe('baselining', () => {
 		expect(detail.items[0].diff.statement.some((s: any) => s.op === 'insert')).toBe(true);
 		expect((await call('GET', '/requirements/baselines/999')).status).toBe(404);
 	});
+
+	test('a revision that closes a TBR reads as a change on its event', async () => {
+		const { req, call, admin, baseline } = await setup();
+		const r = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(30) });
+		await baseline(r.id);
+		const changedBy = async (id: number, patch: object) => {
+			const next = (await call('POST', `/requirements/${id}/revise`)).body;
+			await call('PATCH', `/requirements/${next.id}`, patch);
+			await baseline(next.id);
+			const [event] = (await call('GET', '/requirements/baselines')).body;
+			return { id: next.id, changed: (await call('GET', `/requirements/baselines/${event.id}`)).body.items[0].changed };
+		};
+		const moved = await changedBy(r.id, { tbrDue: due(60) });
+		expect(moved.changed).toEqual(['tbr_due']);
+		const closed = await changedBy(moved.id, { tbr: false, tbrOwnerId: null, tbrDue: null });
+		expect(closed.changed).toEqual(['tbr', 'tbr_owner', 'tbr_due']);
+		expect((await changedBy(closed.id, { title: closed.changed.join() })).changed).toEqual(['title']);
+	});
 });
 
 describe('revisions', () => {
@@ -335,6 +356,21 @@ describe('staleness', () => {
 		expect((await call('POST', `/requirements/${child.id}/reaffirm`)).body.stale).toBe(false);
 	});
 
+	test('reaffirm is refused on superseded and cancelled rows', async () => {
+		const { call, child, baseline } = await staleChild();
+		await baseline(child.id);
+		const next = (await call('POST', `/requirements/${child.id}/revise`)).body;
+		await baseline(next.id);
+		const refused = await call('POST', `/requirements/${child.id}/reaffirm`);
+		expect(refused.status).toBe(409);
+		expect(refused.body.error).toBe('requirement_state');
+		expect((await call('GET', `/requirements/${child.id}`)).body).toMatchObject({ lifecycleState: 'superseded', stale: true });
+
+		const other = await staleChild();
+		await other.call('POST', `/requirements/${other.child.id}/cancel`, { reason: 'dropped' });
+		expect((await other.call('POST', `/requirements/${other.child.id}/reaffirm`)).body.error).toBe('requirement_state');
+	});
+
 	test('the flag shows in the tree, the dossier and the summary until cleared', async () => {
 		const { call, child } = await staleChild();
 		const tree = (await call('GET', '/requirements/tree')).body;
@@ -369,6 +405,20 @@ describe('deleting', () => {
 		const res = await call('DELETE', `/requirements/${alloc.id}`);
 		expect(res.status).toBe(409);
 		expect(res.body.message).toContain('unassign');
+	});
+
+	test('DELETE is offered only when the server accepts it, also when the only child is superseded', async () => {
+		const { req, call, baseline } = await setup();
+		const parent = await req();
+		const child = await req({ parentId: parent.id });
+		await baseline(child.id);
+		const next = (await call('POST', `/requirements/${child.id}/revise`)).body;
+		await call('PATCH', `/requirements/${next.id}`, { parentId: null });
+		await baseline(next.id);
+		const d = (await call('GET', `/requirements/${parent.id}/dossier`)).body;
+		expect(d.children).toEqual([]);
+		expect(d.canDelete).toBe(false);
+		expect((await call('DELETE', `/requirements/${parent.id}`)).status).toBe(409);
 	});
 
 	test('a deleted number is never reused', async () => {
@@ -585,10 +635,11 @@ describe('part links', () => {
 	});
 
 	test('verify stamps the caller and the time; status updates; unassign removes an unverified link', async () => {
-		const { req, call, mkPart, admin } = await setup();
+		const { req, call, mkPart, admin, baseline } = await setup();
 		const r = await req();
 		const p = mkPart('Bracket', 'P-1');
 		const link = (await call('POST', `/requirements/parts/${p.id}`, { reqNumber: r.reqNumber })).body;
+		await baseline(r.id);
 		const v = (await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'tested' })).body;
 		expect(v).toMatchObject({ status: 'verified', notes: 'tested', verifiedBy: { id: admin.id } });
 		expect(v.verifiedAt).toBeTruthy();
@@ -608,8 +659,8 @@ describe('part links', () => {
 		const r = await req();
 		const p = mkPart('Bracket', 'P-1');
 		const link = (await call('POST', `/requirements/parts/${p.id}`, { reqNumber: r.reqNumber })).body;
-		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
 		await baseline(r.id);
+		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
 		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('verified');
 		const rev2 = (await call('POST', `/requirements/${r.id}/revise`)).body;
 		const d = (await call('GET', `/requirements/${rev2.id}/dossier`)).body;
@@ -622,8 +673,9 @@ describe('part links', () => {
 	});
 
 	test('the roll-up reads unallocated, partial, not applicable and verified', async () => {
-		const { req, call, mkPart } = await setup();
+		const { req, call, mkPart, baseline } = await setup();
 		const r = await req();
+		await baseline(r.id);
 		const verification = async () => (await call('GET', `/requirements/${r.id}/dossier`)).body.verification;
 		expect(await verification()).toBe('unallocated');
 		const a = (await call('POST', `/requirements/parts/${mkPart('A', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
@@ -666,14 +718,29 @@ describe('withdrawing a verification', () => {
 		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('verified');
 	});
 
-	test('the same holds on a draft requirement', async () => {
-		const { req, call, mkPart, as, admin } = await setup();
+	test('a draft takes no verification, because its text can still change', async () => {
+		const { req, call, mkPart, baseline } = await setup();
 		const r = await req();
 		const link = (await call('POST', `/requirements/parts/${mkPart('B', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
-		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
+		const refused = await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'held 20 bar' });
+		expect(refused.status).toBe(409);
+		expect(refused.body.error).toBe('requirement_state');
+		await call('PATCH', `/requirements/${r.id}`, { statement: 'The engine shall sustain a chamber pressure of 90 bar ± 1 bar.' });
+		await baseline(r.id);
+		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('open');
+		expect((await call('POST', `/requirements/allocations/${link.id}/verify`, {})).status).toBe(200);
+	});
+
+	test('the same holds for a verification that an older database has on a draft', async () => {
+		const { req, call, mkPart, as, admin, db } = await setup();
+		const r = await req();
+		const link = (await call('POST', `/requirements/parts/${mkPart('B', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
+		db.update(partRequirement).set({ status: 'verified', verifiedAt: iso(-1), verifiedById: admin.id }).where(eq(partRequirement.id, link.id)).run();
 		as(token(admin));
 		expect((await call('PATCH', `/requirements/allocations/${link.id}`, { status: 'open' })).status).toBe(409);
 		expect((await call('POST', `/requirements/allocations/${link.id}/withdraw-verification`, { reason: 'x' })).status).toBe(403);
+		as(admin);
+		expect((await call('POST', `/requirements/allocations/${link.id}/withdraw-verification`, { reason: 'x' })).status).toBe(200);
 	});
 
 	test('the notes of a verified link stay as verified, for a person and a token, until the verification is withdrawn', async () => {
@@ -974,6 +1041,23 @@ describe('a revision that baselines takes over from the one it supersedes', () =
 			expect(again.body.error).toBe('duplicate');
 		});
 
+		test('does not hide the allocation on the baseline in force from the part page', async () => {
+			const { call, mkPart, baseline, r1 } = await struck();
+			const r3 = (await call('POST', `/requirements/${r1.id}/revise`)).body;
+			const other = mkPart('Flange', 'P-2');
+			const path = `/requirements/parts/${other.id}`;
+			await call('POST', path, { reqNumber: r1.reqNumber });
+			await call('POST', `/requirements/${r3.id}/cancel`, { reason: 'wrong direction' });
+			const shown = async () => (await call('GET', path)).body.map((x: any) => [x.revision, x.lifecycleState, x.status]);
+			expect(await shown()).toEqual([[3, 'cancelled', 'open']]);
+			const again = (await call('POST', path, { reqNumber: r1.reqNumber })).body;
+			await call('POST', `/requirements/allocations/${again.id}/verify`, {});
+			expect(await shown()).toEqual([[1, 'baselined', 'verified']]);
+			const r4 = (await call('POST', `/requirements/${r1.id}/revise`)).body;
+			await baseline(r4.id);
+			expect(await shown()).toEqual([[4, 'baselined', 'open']]);
+		});
+
 		test('lets the baseline in force be revised again, and keeps its own revision number', async () => {
 			const { call, r1, r2 } = await struck();
 			const r3 = await call('POST', `/requirements/${r1.id}/revise`);
@@ -1116,6 +1200,26 @@ describe('a revision that baselines takes over from the one it supersedes', () =
 			expect(await got(struck.id)).toMatchObject({ parentId: parent.id, stale: false, lifecycleState: 'cancelled' });
 		});
 
+		test('a child of a cancelled draft revision goes to the baseline in force, and follows it to the next revision', async () => {
+			const { call, req, baseline, parent, rev2 } = await withChild();
+			const child = await req({ parentId: rev2.id, title: 'Flowed down from the draft' });
+			await baseline(child.id);
+			await call('POST', `/requirements/${rev2.id}/cancel`, { reason: 'wrong direction' });
+			const got = async () => (await call('GET', `/requirements/${child.id}`)).body;
+			expect(await got()).toMatchObject({ parentId: parent.id, stale: true, lifecycleState: 'baselined' });
+			const rev3 = (await call('POST', `/requirements/${parent.id}/revise`)).body;
+			await baseline(rev3.id);
+			expect(await got()).toMatchObject({ parentId: rev3.id, stale: true });
+		});
+
+		test('a child of a cancelled first draft keeps the parent it had', async () => {
+			const { call, req } = await setup();
+			const parent = await req();
+			const child = await req({ parentId: parent.id });
+			await call('POST', `/requirements/${parent.id}/cancel`, { reason: 'dropped' });
+			expect((await call('GET', `/requirements/${child.id}`)).body).toMatchObject({ parentId: parent.id, stale: false });
+		});
+
 		test('a baseline event does not report a parent change because the parent was later revised', async () => {
 			const { call, baseline, child, rev2 } = await withChild();
 			await baseline(child.id);
@@ -1170,7 +1274,7 @@ describe('dashboard', () => {
 		const { req, call, mkPart } = await setup();
 		const root = await req();
 		const leaf = await req({ parentId: root.id });
-		await req({ tbr: true, tbrDue: iso(-3) });
+		await req({ tbr: true, tbrDue: due(-3) });
 		const p = mkPart('Feed Manifold', 'P-1');
 		await call('POST', `/requirements/parts/${p.id}`, { reqNumber: leaf.reqNumber });
 		const s = (await call('GET', '/requirements/summary')).body;
@@ -1191,6 +1295,18 @@ describe('dashboard', () => {
 		await call('POST', `/requirements/${cancelled.id}/cancel`, { reason: 'dropped' });
 		const s = (await call('GET', '/requirements/summary')).body;
 		expect(s.overdueTbrs.map((o: any) => [o.reqNumber, o.owner])).toEqual([['REQ-0001', 'ABBY']]);
+	});
+
+	test('a TBR is due through its due date, and overdue by one day on the day after', async () => {
+		const { req, call, admin } = await setup();
+		const last = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(0) });
+		const over = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(-1) });
+		const s = (await call('GET', '/requirements/summary')).body;
+		expect(s.overdueTbrs.map((o: any) => [o.id, o.daysOver])).toEqual([[over.id, 1]]);
+		const lint = async (id: number) =>
+			(await call('GET', `/requirements/${id}/dossier`)).body.lint.filter((f: any) => f.message.includes('overdue'));
+		expect(await lint(last.id)).toEqual([]);
+		expect(await lint(over.id)).toHaveLength(1);
 	});
 
 	test('a draft with block lint is stuck only after seven days', async () => {
@@ -1433,6 +1549,28 @@ describe('cancelling and recording verification are a person\'s acts', () => {
 		const v = (await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'x' })).body;
 		expect(v).toMatchObject({ status: 'verified', verifiedBy: { id: admin.id } });
 		expect(v.verifiedAt).toBeTruthy();
+	});
+
+	test('a waiver or a not applicable on a baselined requirement is removed by a person, not by an API token', async () => {
+		const { req, call, as, admin, mkPart, baseline, db } = await setup();
+		db.insert(apiToken).values({ id: 1, userId: admin.id, name: 'agent', tokenHash: 'x', createdAt: iso(0) }).run();
+		const r = await req();
+		await baseline(r.id);
+		const allocate = async (pn: string) =>
+			(await call('POST', `/requirements/parts/${mkPart('Bracket', pn).id}`, { reqNumber: r.reqNumber })).body;
+		for (const [pn, status] of [['P-1', 'waived'], ['P-2', 'not_applicable']] as const) {
+			as(admin);
+			const path = `/requirements/allocations/${(await allocate(pn)).id}`;
+			expect((await call('PATCH', path, { status })).status).toBe(200);
+			as(token(admin));
+			expect((await call('DELETE', path)).status).toBe(403);
+			as(admin);
+			expect((await call('DELETE', path)).status).toBe(200);
+		}
+		// An open allocation holds no decision yet.
+		const open = await allocate('P-3');
+		as(token(admin));
+		expect((await call('DELETE', `/requirements/allocations/${open.id}`)).status).toBe(200);
 	});
 
 	test('verified is set only by verify, so it always carries who and when', async () => {

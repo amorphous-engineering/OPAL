@@ -20,6 +20,7 @@
 		procedureId,
 		nextVersion,
 		unchanged,
+		settle,
 		onpublished
 	}: {
 		open: boolean;
@@ -27,6 +28,8 @@
 		nextVersion: number;
 		/** Draft equals the current version: nothing new to publish. */
 		unchanged: boolean;
+		/** Send the editor's unsent edits. Null when all are saved, else what is not and why. */
+		settle: () => Promise<string | null>;
 		onpublished: () => void | Promise<void>;
 	} = $props();
 
@@ -45,6 +48,9 @@
 	async function publish() {
 		busy = true;
 		try {
+			// A version is immutable: it must hold what is on screen, not the last draft that saved.
+			const unsaved = await settle();
+			if (unsaved) throw new Error(`Not published. ${unsaved}`);
 			const v = await opal.procedures.versions.publish({
 				id: procedureId,
 				changeNote: note.trim() || null

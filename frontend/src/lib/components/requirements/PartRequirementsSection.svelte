@@ -171,7 +171,8 @@
 					/>
 				{:else if !finished(r)}
 					<span class="flex justify-end gap-3">
-						{#if r.status !== 'verified'}<ActionLink onclick={() => verify(r)}>VERIFY</ActionLink
+						{#if r.lifecycleState === 'baselined' && r.status !== 'verified'}<ActionLink
+								onclick={() => verify(r)}>VERIFY</ActionLink
 							>{/if}
 						{#if r.status !== 'verified' && !r.withdrawals.length}<ActionLink
 								onclick={() => unassign(r)}>REMOVE</ActionLink

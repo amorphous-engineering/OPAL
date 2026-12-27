@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { apiToken, risk, riskReference } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, risk, riskReference } from '../../src/db/schema/index.ts';
 import { createTestProject } from '../helpers/project.ts'; // added by projects
 import { setup } from './helpers.ts';
 
@@ -292,6 +292,26 @@ describe('dispositions', () => {
 		expect(again.body.message).toContain('terminal');
 	});
 
+	test('a risk is not realized as a void issue, and another issue takes its place', async () => {
+		const t = await setup();
+		const voidIt = (id: number) => t.call('POST', `/issues/${id}/void`, { reason: 'raised by mistake' });
+		const r = await t.mk();
+		const i = await t.mkIssue('Mistake');
+		await voidIt(i.id);
+		const x = await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id });
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain('is void');
+
+		const spawn = (title: string) => t.call('POST', `/risks/${r.id}/issues/spawn`, { role: 'realized', title });
+		const first = (await spawn('It leaked')).body.realizedIssueId;
+		await voidIt(first);
+		expect((await t.call('GET', `/risks/${r.id}/disposition-check?target=realized`)).body.blockers[0]).toContain('is void');
+		expect((await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized' })).status).toBe(409);
+		const second = (await spawn('It leaked at the seat')).body.realizedIssueId;
+		expect(second).not.toBe(first);
+		expect((await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized' })).status).toBe(200);
+	});
+
 	test('an unknown realized issue is a 404 and changes nothing', async () => {
 		const t = await setup();
 		const r = await t.mk();
@@ -387,6 +407,18 @@ describe('acceptance', () => {
 		const again = await t.call('POST', `/risks/${r.id}/accept`, {});
 		expect(again.status).toBe(409);
 		expect(again.body.message).toContain("cannot accept from disposition 'accepted'");
+	});
+
+	test('a closed risk is reopened with a reason before it is accepted', async () => {
+		const t = await setup();
+		const r = await ready(t);
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'closed', note: 'design changed' });
+		expect((await t.call('GET', `/risks/${r.id}/readiness`)).body.ready).toBe(false);
+		const x = await t.call('POST', `/risks/${r.id}/accept`, {});
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain("disposition 'closed'");
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'open', note: 'back in scope' });
+		expect((await t.call('POST', `/risks/${r.id}/accept`, {})).status).toBe(200);
 	});
 
 	test('the rationale is frozen while accepted', async () => {
@@ -622,6 +654,23 @@ describe('history, review stamp and delete', () => {
 		expect((await t.call('GET', '/risks?q=RISK-00004')).body.items[0].lastReviewedAt).toBeNull();
 	});
 
+	test('review stamp leaves closed and realized risks alone, by filter or by id', async () => {
+		const t = await setup();
+		const live = await t.mk();
+		const held = await ready(t);
+		await t.call('POST', `/risks/${held.id}/accept`, {});
+		const closed = await t.mk();
+		await t.call('POST', `/risks/${closed.id}/disposition`, { disposition: 'closed', note: 'design changed' });
+		const realized = await t.mk();
+		const i = await t.mkIssue('It happened');
+		await t.call('POST', `/risks/${realized.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id });
+		expect((await t.call('POST', '/risks/review-stamp', {})).body.stamped).toBe(2);
+		const at = async (id: number) => (await t.call('GET', `/risks/${id}`)).body.lastReviewedAt;
+		expect([await at(live.id), await at(held.id)]).toEqual([expect.any(String), expect.any(String)]);
+		expect([await at(closed.id), await at(realized.id)]).toEqual([null, null]);
+		expect((await t.call('POST', '/risks/review-stamp', { riskIds: [closed.id] })).status).toBe(404);
+	});
+
 	test('review stamp honours the matrix cell filter', async () => {
 		const t = await setup();
 		await t.mk({ probability: 2, impact: 2 });
@@ -649,6 +698,16 @@ describe('history, review stamp and delete', () => {
 		const r = await ready(t);
 		await t.call('POST', `/risks/${r.id}/accept`, {});
 		expect((await t.call('DELETE', `/risks/${r.id}`)).status).toBe(409);
+	});
+
+	test('a closed risk stays in the register', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'closed', note: 'seat replaced' });
+		const x = await t.call('DELETE', `/risks/${r.id}`);
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain('is closed');
+		expect((await t.call('GET', `/risks/${r.id}`)).status).toBe(200);
 	});
 
 	test('the lint endpoint returns findings, underline segments and the accept flag', async () => {
@@ -753,6 +812,17 @@ describe('issues linked to risks', () => {
 		await t.call('POST', `/risks/${r.id}/issues`, { issueId: i.id });
 		await t.call('DELETE', `/risks/${r.id}`);
 		expect((await t.call('GET', `/issues/${i.id}`)).body.links).toHaveLength(0);
+	});
+
+	test('each link and reference that leaves with a deleted risk has its own audit row', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		const i = await t.mkIssue();
+		await t.call('POST', `/risks/${r.id}/issues`, { issueId: i.id });
+		await t.call('POST', `/risks/${r.id}/references`, { type: 'opal', value: 'OPAL-42' });
+		expect((await t.call('DELETE', `/risks/${r.id}`)).status).toBe(200);
+		const gone = t.db.select().from(auditLog).where(eq(auditLog.action, 'delete')).all();
+		expect(gone.map((a) => a.entity).sort()).toEqual(['issue_link', 'risk', 'risk_reference']);
 	});
 });
 
@@ -882,6 +952,42 @@ describe('realized and closed risks are not edited by default', () => {
 		expect(h[0].by).toBe('ABBY');
 	});
 
+	test('History shows each field that a correction changed, with the earlier value and the reason', async () => {
+		const t = await setup();
+		const r = await realize(t);
+		const other = createTestProject(t.db, 'B');
+		await t.call('POST', `/risks/${r.id}/correct`, { title: 'Pump leak', reason: 'named the wrong item' });
+		await t.call('POST', `/risks/${r.id}/correct`, { description: 'Seat scored', watchThreshold: '2 bar', projectId: other.id, reason: 'late facts' });
+		const h = (await t.call('GET', `/risks/${r.id}/history`)).body;
+		expect(h.slice(0, 2).map((x: any) => [x.note, x.changes])).toEqual([
+			[
+				'late facts',
+				[
+					{ field: 'project', from: 'TP', to: 'B' },
+					{ field: 'description', from: null, to: 'Seat scored' },
+					{ field: 'watchThreshold', from: null, to: '2 bar' }
+				]
+			],
+			['named the wrong item', [{ field: 'title', from: 'Valve leak', to: 'Pump leak' }]]
+		]);
+	});
+
+	test('a correction does not change the rationale that a person signed', async () => {
+		const t = await setup();
+		const r = await ready(t);
+		await t.call('POST', `/risks/${r.id}/accept`, {});
+		const signed = (await t.call('GET', `/risks/${r.id}`)).body.acceptanceRationale;
+		const i = await t.mkIssue('It happened');
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id, note: 'it leaked' });
+		const x = await t.call('POST', `/risks/${r.id}/correct`, { acceptanceRationale: 'Not known', reason: 'x' });
+		expect(x.status).toBe(409);
+		expect(x.body.error).toBe('rationale_signed');
+		expect((await t.call('GET', `/risks/${r.id}`)).body.acceptanceRationale).toBe(signed);
+		// A risk nobody accepted has no signature to protect.
+		const never = await realize(t);
+		expect((await t.call('POST', `/risks/${never.id}/correct`, { acceptanceRationale: 'Noted late', reason: 'x' })).status).toBe(200);
+	});
+
 	test('only a realized risk is corrected', async () => {
 		const t = await setup();
 		const r = await t.mk();
@@ -922,6 +1028,22 @@ describe('risk history is the trace of a changed posture', () => {
 		expect(h[0].changes).toEqual([{ field: 'departure', from: 'it sticks', to: 'it seizes' }]);
 		expect(h[0].by).toBe('ABBY');
 		expect(h[0].at).toMatch(/Z$/);
+	});
+
+	test('an asset that changes from text to a part, and to another part, is one change', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		const a = t.mkPart('Valve', 'P-1');
+		const b = t.mkPart('Seat', 'P-2');
+		await t.call('PATCH', `/risks/${r.id}`, { assetPartId: a.id });
+		await t.call('PATCH', `/risks/${r.id}`, { assetPartId: b.id });
+		await t.call('PATCH', `/risks/${r.id}`, { assetText: 'schedule' });
+		const h = (await t.call('GET', `/risks/${r.id}/history`)).body;
+		expect(h.slice(0, 3).map((x: any) => x.changes)).toEqual([
+			[{ field: 'asset', from: 'P-2', to: 'schedule' }],
+			[{ field: 'asset', from: 'P-1', to: 'P-2' }],
+			[{ field: 'asset', from: 'test campaign', to: 'P-1' }]
+		]);
 	});
 
 	test('a residual score change is traced', async () => {

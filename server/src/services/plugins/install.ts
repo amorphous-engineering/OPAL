@@ -19,7 +19,7 @@ import { VERSION } from '../../version.ts';
 import { insert, remove as removeRow, update } from '../../write.ts';
 import { downloadTarball, parseSource, resolveSha, type ParsedSource } from './github.ts';
 import { runtime } from './runtime.ts';
-import { findPlugin, getPlugin, pluginDir, pluginsRoot, sealSetting, type PluginRow } from './store.ts';
+import { findPlugin, getPlugin, pluginDataDir, pluginDir, pluginsRoot, sealSetting, type PluginRow } from './store.ts';
 import { extractTarGz } from './tar.ts';
 
 const stagingRoot = () => join(pluginsRoot(), '.staging');
@@ -182,6 +182,16 @@ function commitInstall(ctx: Ctx, src: ParsedSource, sha: string, dir: string): P
 
 	if (!existing) {
 		const userId = ensureUser(ctx, manifest);
+		// Left by a removal that could not delete it, or by version 2.0.0, which never did. It may be another repository's.
+		const data = pluginDataDir(manifest.id);
+		try {
+			rmSync(data, { recursive: true, force: true });
+		} catch (e) {
+			throw conflict(
+				'plugin_data_left',
+				`Plugin ${manifest.id} was not installed. An earlier plugin with this id left the folder ${data}, and OPAL cannot delete it (${(e as { code?: string }).code ?? 'unknown error'}). Delete the folder, then install the plugin again.`
+			);
+		}
 		return insert(ctx, plugin, {
 			key: manifest.id,
 			source: src.source,
@@ -254,5 +264,12 @@ export async function remove(ctx: Ctx, key: string): Promise<void> {
 	removeRow(ctx, plugin, row.id);
 	update(ctx, user, row.userId, { isActive: false });
 	rmSync(join(pluginsRoot(), key), { recursive: true, force: true });
+	// The id is free from here on, and what this plugin stored is not for the next one that takes it.
+	try {
+		rmSync(pluginDataDir(key), { recursive: true, force: true });
+	} catch (e) {
+		// Something the plugin left running can still write there. That must not keep the plugin installed.
+		console.error(`Plugin ${key}: could not delete ${pluginDataDir(key)}: ${(e as Error).message}`);
+	}
 }
 

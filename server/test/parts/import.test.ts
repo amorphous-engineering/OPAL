@@ -14,6 +14,15 @@ describe('csv parsing', () => {
 			['Nut', '']
 		]);
 	});
+
+	test('a quote inside an unquoted field is text, such as an inch mark', () => {
+		expect(parseCsv('name,category\n1/4" bolt,Fasteners\n"3/8"" bolt, zinc",Fasteners\nWasher, "Shims, 1/8"\n')).toEqual([
+			['name', 'category'],
+			['1/4" bolt', 'Fasteners'],
+			['3/8" bolt, zinc', 'Fasteners'],
+			['Washer', ' Shims, 1/8']
+		]);
+	});
 });
 
 describe('parts csv import', () => {
@@ -39,6 +48,18 @@ describe('parts csv import', () => {
 		});
 	});
 
+	test('preview reads each field from one column, the last one, however wide the header is', async () => {
+		const { api } = await setup();
+		const two = await api('POST', '/parts/import/preview', { csv: CSV(['Name,UOM,Unit', 'Bolt,ea,m']) });
+		expect(two.json.headersFound).toEqual(['name', 'unitOfMeasure']);
+		expect(two.json.rows[0].unitOfMeasure).toBe('m');
+		const wide = CSV([`name${',uom'.repeat(40_000)}`, ...Array.from({ length: 5000 }, () => 'Bolt')]);
+		const started = performance.now();
+		const res = await api('POST', '/parts/import/preview', { csv: wide });
+		expect(res.json).toMatchObject({ totalRows: 5000, headersFound: ['name', 'unitOfMeasure'] });
+		expect(performance.now() - started).toBeLessThan(2000);
+	});
+
 	test('preview flags a negative reorder point, a bad tier and a bad enum, and counts rows', async () => {
 		const { api } = await setup();
 		const res = await api('POST', '/parts/import/preview', {
@@ -52,6 +73,34 @@ describe('parts csv import', () => {
 		expect(res.json.rows[2].errors[0]).toContain('Procurement');
 		expect(res.json.rows[3].reorderPoint).toBe('2.5');
 		expect(res.json.rows[4].errors).toContain('Name is required');
+	});
+
+	test('preview flags a text that is longer than the import takes, so the valid rows import', async () => {
+		const { api } = await setup();
+		const { rows } = (
+			await api('POST', '/parts/import/preview', {
+				csv: CSV(['name,unit,category', 'Good,ea,x', `${'n'.repeat(256)},ea,x`, 'Bad,box of fifty pieces each,x', `Bad 2,ea,${'c'.repeat(101)}`])
+			})
+		).json;
+		expect(rows.map((r: any) => r.errors)).toEqual([
+			[],
+			['Name is longer than 255 characters'],
+			['Unit of measure is longer than 20 characters'],
+			['Category is longer than 100 characters']
+		]);
+		const send = rows.filter((r: any) => r.valid).map((r: any) => ({ name: r.name, tier: r.tier, unitOfMeasure: r.unitOfMeasure, category: r.category }));
+		const res = await api('POST', '/parts/import', { rows: send });
+		expect([res.status, res.json.created]).toEqual([200, 1]);
+	});
+
+	test('preview and import both name a required custom field that a row does not have', async () => {
+		const { api, configureProject } = await setup();
+		configureProject({ tiers: [{ level: 1, name: 'T', code: 'T' }], custom_fields: { batch: { type: 'text', required: true } } });
+		const row = (await api('POST', '/parts/import/preview', { csv: 'name\nBolt' })).json.rows[0];
+		expect(row.valid).toBe(false);
+		expect(row.errors[0]).toStartWith('Batch is required');
+		const res = await api('POST', '/parts/import', { rows: [{ name: 'Bolt', tier: 1 }] });
+		expect(res.json).toMatchObject({ created: 0, errors: ['Row 1: Invalid input; metadata.batch: Batch is required'] });
 	});
 
 	test('preview warns about names and external PNs that exist already', async () => {
@@ -104,6 +153,15 @@ describe('parts csv import', () => {
 		expect(res.json.errors).toHaveLength(1);
 		expect(res.json.errors[0]).toContain('Row 2');
 		expect((await api('GET', '/parts')).json.items).toHaveLength(2);
+	});
+
+	test('preview refuses a file with more rows than one import takes, and says how many it has', async () => {
+		const { api } = await setup();
+		const file = (n: number) => CSV(['name', ...Array.from({ length: n }, (_, i) => `P${i}`)]);
+		expect((await api('POST', '/parts/import/preview', { csv: file(5000) })).json.totalRows).toBe(5000);
+		const res = await api('POST', '/parts/import/preview', { csv: file(5001) });
+		expect(res.status).toBe(400);
+		expect(res.json.message).toContain('5001 rows');
 	});
 
 	test('import refuses more than 5000 rows', async () => {

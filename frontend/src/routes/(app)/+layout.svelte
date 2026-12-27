@@ -9,6 +9,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
 	import { opal } from '#lib/api.js';
+	import { startIdleWarm } from '#lib/preload.js';
 	import { page } from '$app/state';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import type { LayoutProps } from './$types';
@@ -32,21 +33,26 @@
 	});
 
 	// Presence: the Users pages show who is online and what they are doing. The pulse runs
-	// while a tab is visible; the activity is the page the person is on.
+	// while a tab is visible; the activity is the page the person is on. Delay the first beat
+	// slightly after a navigation so it does not compete with the page's own API requests.
 	$effect(() => {
 		const activity = page.url.pathname;
 		const beat = () => {
 			if (document.visibilityState === 'visible')
 				opal.platform.presence.heartbeat({ activity }).catch(() => undefined);
 		};
-		beat();
+		const initial = setTimeout(beat, 150);
 		const timer = setInterval(beat, 15_000);
 		document.addEventListener('visibilitychange', beat);
 		return () => {
+			clearTimeout(initial);
 			clearInterval(timer);
 			document.removeEventListener('visibilitychange', beat);
 		};
 	});
+
+	// Preload route JS chunks and shared lookup tables during idle time after initial render.
+	$effect(() => startIdleWarm());
 </script>
 
 <a

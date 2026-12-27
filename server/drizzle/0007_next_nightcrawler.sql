@@ -19,7 +19,7 @@ CREATE TABLE `__new_purchase` (
 	FOREIGN KEY (`created_by_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE set null,
 	FOREIGN KEY (`received_by_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE set null,
 	CONSTRAINT "purchase_status_check" CHECK("status" IN ('draft', 'ordered', 'partial', 'received', 'cancelled', 'on_hold', 'closed_short')),
-	CONSTRAINT "purchase_supplier_check" CHECK("__new_purchase"."supplier_id" IS NOT NULL OR "__new_purchase"."supplier_name" IS NOT NULL)
+	CONSTRAINT "purchase_supplier_check" CHECK("supplier_id" IS NOT NULL OR "supplier_name" IS NOT NULL)
 );
 --> statement-breakpoint
 INSERT INTO `__new_purchase`("id", "reference", "supplier_id", "supplier_name", "supplier_reference", "status", "ordered_at", "received_at", "target_date", "destination", "created_by_id", "received_by_id", "notes", "created_at", "updated_at") SELECT "id", "reference", "supplier_id", "supplier_name", "supplier_reference", "status", "ordered_at", "received_at", "target_date", "destination", "created_by_id", "received_by_id", "notes", "created_at", "updated_at" FROM `purchase`;--> statement-breakpoint
@@ -43,8 +43,8 @@ CREATE TABLE `__new_purchase_line` (
 	`updated_at` text NOT NULL,
 	FOREIGN KEY (`purchase_id`) REFERENCES `purchase`(`id`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`part_id`) REFERENCES `part`(`id`) ON UPDATE no action ON DELETE no action,
-	CONSTRAINT "purchase_line_qty_check" CHECK("__new_purchase_line"."qty_ordered" > 0),
-	CONSTRAINT "purchase_line_cancelled_check" CHECK("__new_purchase_line"."qty_cancelled" >= 0 AND "__new_purchase_line"."qty_cancelled" <= "__new_purchase_line"."qty_ordered")
+	CONSTRAINT "purchase_line_qty_check" CHECK("qty_ordered" > 0),
+	CONSTRAINT "purchase_line_cancelled_check" CHECK("qty_cancelled" >= 0 AND "qty_cancelled" <= "qty_ordered")
 );
 --> statement-breakpoint
 INSERT INTO `__new_purchase_line`("id", "purchase_id", "part_id", "qty_ordered", "qty_cancelled", "unit_cost", "destination", "notes", "created_at", "updated_at") SELECT "id", "purchase_id", "part_id", "qty_ordered", 0, "unit_cost", "destination", "notes", "created_at", "updated_at" FROM `purchase_line`;--> statement-breakpoint

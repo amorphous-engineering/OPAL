@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { now } from '@opal/shared';
 import { eq } from 'drizzle-orm';
 import { executionUnit, stockMove } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
@@ -298,6 +299,23 @@ describe('work on a unit that already exists', () => {
 		expect(installed[0]).toMatchObject({ opalNumber: lot.opalNumber, quantity: '2', serialized: false });
 	});
 
+	test('a completed step still installs its line into the unit that the order named', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const oring = await t.bulk('O-ring');
+		const lot = await t.stock(oring.id, '10', 'BIN');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id, oring.id));
+		await t.complete(e.id, '2');
+		const fly = await t.stepOf(e.id, '2');
+		const install = () => t.call('POST', `/executions/${e.id}/steps/${fly}/consume`, { items: [{ stockId: lot.id, quantity: '2', into: 'rocket' }] });
+		expect((await install()).status).toBe(409);
+		await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+		expect((await install()).status).toBe(200);
+		const moves = t.db.select().from(stockMove).where(eq(stockMove.executionId, e.id)).all();
+		expect(moves.map((m) => [m.stepExecutionId, m.intoStockId])).toEqual([[fly, r.stock.id]]);
+	});
+
 	test('a removed serialized component goes back to stock under its own OPAL number', async () => {
 		const t = await setup();
 		const r = await unit(t, 'Rocket');
@@ -322,6 +340,89 @@ describe('work on a unit that already exists', () => {
 		expect(again.status).toBe(409);
 		// The naming carries the material record: it can no longer be taken back.
 		expect((await t.call('DELETE', `/executions/${e.id}/units/${named.json.id}`)).status).toBe(409);
+	});
+
+	test('a unit put back on the shelf is not counted as used up by the work order that installed it', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const motor = await unit(t, 'Motor', 'M1');
+		const pid = await launchOps(t, r.part.id, g.id, motor.part.id);
+		const run = async () => {
+			const e = await t.cut(pid);
+			const named = await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+			const at = `/executions/${e.id}/steps/${await t.stepOf(e.id, '1')}`;
+			return {
+				install: () => t.ok('POST', `${at}/consume`, { items: [{ stockId: motor.stock.id, quantity: '1', into: 'rocket' }] }),
+				putBack: () => t.ok('POST', `${at}/removals`, { unitId: named.json.id, stockId: motor.stock.id, quantity: '1', location: 'BENCH' }),
+				consumed: async () => (await t.ok('GET', `/executions/${e.id}/bom`)).kitItems.map((k: any) => k.qtyConsumed)
+			};
+		};
+		const first = await run();
+		await first.install();
+		await first.putBack();
+		expect(await first.consumed()).toEqual(['0']);
+		await first.install();
+		expect(await first.consumed()).toEqual(['1']);
+		// The second order takes out what the first put in, which it never consumed, and puts it in again.
+		const second = await run();
+		await second.putBack();
+		expect(await second.consumed()).toEqual(['0']);
+		await second.install();
+		expect(await second.consumed()).toEqual(['1']);
+	});
+
+	test('no unit is named and nothing comes out of one at a draft redline', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const spare = await t.stock(r.part.id, '1', 'SHELF', { serialNumber: '002' });
+		const g = await t.part('GSE box');
+		const bay = await unit(t, 'Avionics bay', 'B1');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id));
+		const named = (await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id })).json;
+		await t.ok('POST', `/executions/${e.id}/steps/${await t.stepOf(e.id, '1')}/consume`, { items: [{ stockId: bay.stock.id, quantity: '1', into: 'rocket' }] });
+		const nc = (await t.nc(e.id, '2')).json;
+		const red = await t.ok('POST', `/executions/${e.id}/redlines`, { issueId: nc.id, title: 'Swap', steps: [{ title: 'Pull bay' }] });
+		const removal = () =>
+			t.call('POST', `/executions/${e.id}/steps/${red.steps[0].id}/removals`, { unitId: named.id, stockId: bay.stock.id, quantity: '1' });
+		expect((await removal()).json.message).toContain('2R1.1 is part of a draft redline');
+		expect((await bind(t, e.id, '2R1', { stockId: spare.id })).json.message).toContain('2R1 is part of a draft redline');
+		await t.disposition(nc.id);
+		expect((await removal()).status).toBe(200);
+		expect((await bind(t, e.id, '2R1', { stockId: spare.id })).status).toBe(200);
+	});
+
+	test('a draft redline that already holds a unit is kept', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const e = await t.cut(await t.published(['A']));
+		const nc = (await t.nc(e.id, '1')).json;
+		const red = await t.ok('POST', `/executions/${e.id}/redlines`, { issueId: nc.id, title: 'Swap', steps: [{ title: 'Pull bay' }] });
+		// As a database from before drafts refused units can hold it.
+		t.db.insert(executionUnit).values({ executionId: e.id, stepExecutionId: red.id, stockId: r.stock.id, createdAt: now() }).run();
+		const refused = await t.call('DELETE', `/executions/${e.id}/redlines/${red.id}`);
+		expect(refused.status).toBe(409);
+		expect(refused.json.message).toContain('work is recorded on it');
+	});
+
+	test('a consumption says when its unit was put back in stock, and installing it again counts', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const bay = await unit(t, 'Avionics bay', 'B1');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id));
+		const named = await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+		const s1 = await t.stepOf(e.id, '1');
+		const install = () => t.ok('POST', `/executions/${e.id}/steps/${s1}/consume`, { items: [{ stockId: bay.stock.id, quantity: '1', into: 'rocket' }] });
+		const putBack = async () => (await t.doc(e.id)).ops[0].step.consumptions.map((c: any) => c.putBack);
+		await install();
+		expect(await putBack()).toEqual([false]);
+		await t.ok('POST', `/executions/${e.id}/steps/${s1}/removals`, { unitId: named.json.id, stockId: bay.stock.id, quantity: '1', location: 'BENCH' });
+		expect(await putBack()).toEqual([true]);
+		await install();
+		expect(await putBack()).toEqual([true, false]);
+		// The order used one, and the step has it.
+		expect((await t.ok('GET', `/executions/${e.id}/bom`)).unplanned).toMatchObject([{ partId: bay.part.id, qtyConsumed: '1' }]);
 	});
 
 	test('lot and bulk parts are scrapped on removal, never put back', async () => {

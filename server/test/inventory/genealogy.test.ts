@@ -1,7 +1,8 @@
 import { numbersFor } from '../../src/services/org/project.ts';
 import { describe, expect, test } from 'bun:test';
 import { parseQty } from '@opal/shared';
-import { stockMove } from '../../src/db/schema/index.ts';
+import { eq } from 'drizzle-orm';
+import { stockMove, stockRecord } from '../../src/db/schema/index.ts';
 import {
 	balanceOf,
 	calibrationReport,
@@ -169,8 +170,6 @@ describe('attention queries for the overview', () => {
 		const fine = await receive(s, far.id, '1', 'T3');
 		for (const r of [soon, fine]) await s.call('POST', `/inventory/${r.id}/calibrate`);
 		// Push one record's due date into the past.
-		const { stockRecord } = await import('../../src/db/schema/index.ts');
-		const { eq } = await import('drizzle-orm');
 		s.db.update(stockRecord).set({ calibrationDueAt: '2020-01-01T00:00:00.000Z' }).where(eq(stockRecord.id, late.id)).run();
 		const rep = calibrationReport(s.ctx);
 		expect(rep.overdue.map((r) => r.location)).toEqual(['T1']);
@@ -178,6 +177,48 @@ describe('attention queries for the overview', () => {
 		expect(rep.overdue[0]!.calibrationStatus).toBe('overdue');
 		const api = await s.call('GET', '/inventory/calibration');
 		expect(api.body.overdue).toHaveLength(1);
+	});
+
+	/** Every place that says a tool is due for calibration. */
+	const overdueIn = async (s: Awaited<ReturnType<typeof setup>>, partId: number, stockId: number) => ({
+		report: (await s.call('GET', '/inventory/calibration')).body.overdue.length,
+		filter: (await s.call('GET', '/inventory?calibrationOverdue=true')).body.total,
+		attention: (await s.call('GET', '/inventory?attention=true')).body.total,
+		overview: (await s.call('GET', '/overview')).body.stockAttention.flagged,
+		part: (await s.call('GET', `/inventory/parts/${partId}/summary`)).body.calibrationStatus,
+		record: (await s.call('GET', `/inventory/${stockId}`)).body.calibrationStatus
+	});
+	const OVERDUE = { report: 1, filter: 1, attention: 1, overview: 1, part: 'overdue', record: 'overdue' };
+	const NOT_DUE = { report: 0, filter: 0, attention: 0, overview: 0, part: 'unknown', record: null };
+
+	async function overdueTool() {
+		const s = await setup();
+		const tool = makePart(s.db, { isTooling: true, tracking: 'serialized', calibrationIntervalDays: 365 });
+		const rec = await receive(s, tool.id, '1');
+		s.db.update(stockRecord).set({ calibrationDueAt: '2020-01-01T00:00:00.000Z' }).where(eq(stockRecord.id, rec.id)).run();
+		const scrap = (id: number) => s.call('POST', `/inventory/${id}/adjust`, { adjustment: '-1', reason: 'scrap', notes: 'broken' });
+		return { s, tool, rec, scrap };
+	}
+
+	test('a scrapped tool is not due for calibration, in any list or count', async () => {
+		const { s, tool, rec, scrap } = await overdueTool();
+		expect(await overdueIn(s, tool.id, rec.id)).toEqual(OVERDUE);
+		await scrap(rec.id);
+		expect(await overdueIn(s, tool.id, rec.id)).toEqual(NOT_DUE);
+	});
+
+	test('a gauge installed in a unit stays due for calibration while we have the unit', async () => {
+		const { s, tool, rec, scrap } = await overdueTool();
+		const unit = makePart(s.db, { tracking: 'serialized' });
+		const panel = await receive(s, unit.id, '1');
+		const rig = await receive(s, unit.id, '1');
+		consumeStock(s.ctx, { stockId: rec.id, quantity: q('1'), intoStockId: panel.id });
+		expect(await overdueIn(s, tool.id, rec.id)).toEqual(OVERDUE);
+		// The unit goes into a larger one: the gauge is still in use.
+		consumeStock(s.ctx, { stockId: panel.id, quantity: q('1'), intoStockId: rig.id });
+		expect(await overdueIn(s, tool.id, rec.id)).toEqual(OVERDUE);
+		await scrap(rig.id);
+		expect(await overdueIn(s, tool.id, rec.id)).toEqual(NOT_DUE);
 	});
 
 	test('calibrating sets the due date from the part interval, and needs a tooling part', async () => {

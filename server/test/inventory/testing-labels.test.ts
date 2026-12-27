@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createApp } from '../../src/app.ts';
 import { apiToken } from '../../src/db/schema/index.ts';
+import { qrSvg } from '../../src/services/inventory/index.ts';
 import { makePart, receive, setup } from './helpers.ts';
 
 async function withRecord() {
@@ -177,6 +178,44 @@ describe('test results', () => {
 		expect((await s.call('GET', `/inventory/${rec.id}/test-status`)).body.overall).toBe('pass');
 	});
 
+	test('results go with the material on a partial move, and a struck one stays behind', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db).id, '10', 'Cage', { lotNumber: 'L1' });
+		const give = async (testName: string, result: string) =>
+			(await s.call('POST', `/inventory/${rec.id}/tests`, { testName, result, value: '4.1' })).body.id;
+		const wrong = await give('Hardness', 'fail');
+		await s.call('POST', `/inventory/${rec.id}/tests/${wrong}/strike`, { reason: 'wrong coupon' });
+		await give('Tensile', 'fail');
+		await give('Leak', 'pass');
+		const move = async (quantity: string) =>
+			(await s.call('POST', '/inventory/transfer', { sourceId: rec.id, targetLocation: 'Line', quantity })).body.target;
+		const split = await move('4');
+		const d = (await s.call('GET', `/inventory/opal/${split.opalNumber}/detail`)).body;
+		expect(d.testStatus).toMatchObject({ overall: 'fail', failed: 1, passed: 1 });
+		expect(d.tests.map((t: any) => [t.testName, t.result, t.value, t.testedByName, t.struck])).toEqual([
+			['Leak', 'pass', '4.1', 'Ada Admin', null],
+			['Tensile', 'fail', '4.1', 'Ada Admin', null]
+		]);
+		// The same material with the same results is one record at the target.
+		expect(await move('6')).toMatchObject({ opalNumber: split.opalNumber, balance: '10' });
+	});
+
+	test('stock never merges into stock whose test results differ', async () => {
+		const s = await setup();
+		const p = makePart(s.db);
+		const good = await receive(s, p.id, '1', 'Line', { lotNumber: 'L1' });
+		await s.call('POST', `/inventory/${good.id}/tests`, { testName: 'Tensile', result: 'pass' });
+		const bad = await receive(s, p.id, '10', 'Cage', { lotNumber: 'L1' });
+		await s.call('POST', `/inventory/${bad.id}/tests`, { testName: 'Tensile', result: 'fail' });
+		const untested = await receive(s, p.id, '2', 'Dock', { lotNumber: 'L1' });
+		for (const [rec, quantity] of [[bad, '10'], [untested, '2']] as const) {
+			const r = await s.call('POST', '/inventory/transfer', { sourceId: rec.id, targetLocation: 'Line', quantity });
+			expect(r.body.target).toMatchObject({ opalNumber: rec.opalNumber, balance: quantity, location: 'Line' });
+		}
+		expect((await s.call('GET', `/inventory/${good.id}`)).body.balance).toBe('1');
+		expect((await s.call('GET', `/inventory/${bad.id}/test-status`)).body.overall).toBe('fail');
+	});
+
 	test('the record page lists the part templates and the results', async () => {
 		const { s, rec, p } = await withRecord();
 		await s.call('POST', `/inventory/parts/${p.id}/test-templates`, { name: 'Torque' });
@@ -206,6 +245,14 @@ describe('labels', () => {
 		});
 		expect(stock.qrSvg.startsWith('<svg')).toBe(true);
 		expect(part).toMatchObject({ kind: 'part', primary: p.internalPn, url: `http://opal.test/parts/${p.id}` });
+	});
+
+	test('the QR code of a stock label holds the number at the width the label shows', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db).id, '1');
+		const l = (await s.call('GET', `/inventory/labels?inventory=${rec.opalNumber}&origin=http://x`)).body.labels[0];
+		expect([l.primary, l.url]).toEqual(['OPAL-0001', 'http://x/inventory/opal/OPAL-0001']);
+		expect(l.qrSvg).toBe(await qrSvg(l.url));
 	});
 
 	test('a label request is refused before any QR work when it asks for more labels than a sheet holds', async () => {

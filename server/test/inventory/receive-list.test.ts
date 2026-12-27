@@ -83,6 +83,19 @@ describe('receiving stock', () => {
 		expect(r.body.fields.quantity).toBeDefined();
 	});
 
+	test('a quantity too large to hold exactly is refused, such as a barcode scanned into the box', async () => {
+		const s = await setup();
+		const p = makePart(s.db);
+		for (const quantity of ['4006381333931', '9'.repeat(30)]) {
+			const r = await s.call('POST', '/inventory', { partId: p.id, quantity, location: 'A' });
+			expect([r.status, r.body.message]).toEqual([422, `Quantity out of range: ${quantity}. The limit is 900719925474`]);
+		}
+		// One quantity fits; the total of two is past the limit and still reads.
+		await receive(s, p.id, '900719925474');
+		await receive(s, p.id, '900719925474');
+		expect((await s.call('GET', `/inventory/parts/${p.id}/summary`)).body.totalQty).toBe('1801439850948');
+	});
+
 	test('a tier that requires a lot refuses bulk stock without one, unless the rules are bypassed', async () => {
 		const s = await setup();
 		setProject(s.db, [{ level: 1, name: 'Flight', code: 'F', requireLot: true, autoSerial: false }]);
@@ -118,6 +131,18 @@ describe('receiving stock', () => {
 			serialNumber: 'MY-SERIAL'
 		});
 		expect(explicit.body.items[0].serialNumber).toBe('MY-SERIAL');
+	});
+
+	test('an issued serial skips the ones that units of the part already have', async () => {
+		const s = await setup();
+		setProject(s.db, [{ level: 1, name: 'Flight', code: 'F', requireLot: true, autoSerial: true }]);
+		const p = makePart(s.db, { tier: 1, tracking: 'serialized' });
+		const other = makePart(s.db, { tier: 1, tracking: 'serialized' });
+		await receive(s, p.id, '1', 'A', { serialNumber: '001' });
+		await receive(s, p.id, '1', 'A', { serialNumber: '003' });
+		const r = await s.call('POST', '/inventory', { partId: p.id, quantity: '2', location: 'A' });
+		expect(r.body.items.map((i: { serialNumber: string }) => i.serialNumber)).toEqual(['002', '004']);
+		expect((await receive(s, other.id, '1')).serialNumber).toBe('001');
 	});
 
 	test('one serial number cannot label several units', async () => {
@@ -235,6 +260,25 @@ describe('stock lists', () => {
 		expect(q.body).toEqual([
 			expect.objectContaining({ partId: low.id, onHand: '5', reorderPoint: '10' })
 		]);
+	});
+
+	test('low stock by part lists the parts the overview counts, never-received ones included', async () => {
+		const s = await setup();
+		const never = makePart(s.db, { name: 'Never received', reorderPoint: 100000 });
+		const low = makePart(s.db, { name: 'Low', reorderPoint: 100000 });
+		makePart(s.db, { name: 'No reorder point' });
+		await receive(s, low.id, '5');
+		const names = async (query: string) =>
+			(await s.call('GET', `/inventory/by-part${query}`)).body.items.map((i: { name: string }) => i.name).sort();
+		const r = (await s.call('GET', '/inventory/by-part?lowStock=true&sort=quantity')).body;
+		expect(r.total).toBe((await s.call('GET', '/overview')).body.lowStock.total);
+		expect(r.items).toHaveLength(2);
+		expect(r.items[0]).toMatchObject({ partId: never.id, balance: '0', recordCount: 0, locations: [], isLowStock: true, reorderPoint: '10' });
+		expect(await names(`?lowStock=true&partId=${never.id}`)).toEqual(['Never received']);
+		expect(await names('?lowStock=true&q=never')).toEqual(['Never received']);
+		// A location holds none of it, and without the filter the view is of stock.
+		expect(await names('?lowStock=true&location=A1')).toEqual(['Low']);
+		expect(await names('')).toEqual(['Low']);
 	});
 
 	test('by part sums records and flags low stock on the whole on-hand', async () => {

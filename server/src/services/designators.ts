@@ -3,9 +3,9 @@
  * reused, also when its record is later removed.
  */
 import { type DesignatorPrefix, storeDesignator } from '@opal/shared';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Ctx } from '../context.ts';
-import { designatorSequence } from '../db/schema/index.ts';
+import { designatorSequence, part, stockRecord } from '../db/schema/index.ts';
 
 export const PREFIX = {
 	opal: 'OPAL',
@@ -55,7 +55,16 @@ export function nextDesignator(ctx: Pick<Ctx, 'db'>, prefix: DesignatorPrefix): 
 	return storeDesignator(prefix, nextValue(ctx, prefix));
 }
 
-/** Serial numbers per part: `001`, `002`, ... (legacy SN-{PN} sequence, 3 digits). */
+/** Serial numbers per part: `001`, `002`, ... (legacy SN-{PN} sequence, 3 digits). Skips one a person typed. */
 export function nextSerial(ctx: Pick<Ctx, 'db'>, partNumber: string): string {
-	return String(nextValue(ctx, `SN-${partNumber}`)).padStart(3, '0');
+	for (;;) {
+		const serial = String(nextValue(ctx, `SN-${partNumber}`)).padStart(3, '0');
+		const taken = ctx.db
+			.select({ id: stockRecord.id })
+			.from(stockRecord)
+			.innerJoin(part, eq(part.id, stockRecord.partId))
+			.where(and(eq(part.internalPn, partNumber), eq(stockRecord.serialNumber, serial)))
+			.get();
+		if (!taken) return serial;
+	}
 }

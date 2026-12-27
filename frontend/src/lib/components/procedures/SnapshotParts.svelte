@@ -1,6 +1,6 @@
 <script lang="ts">
 	// A published version's kit or outputs: part, name and quantity as frozen at publish.
-	import { DataTable, EmptyLine, Section } from '#lib/components/opal/index.js';
+	import { DataTable, EmptyLine, Section, State } from '#lib/components/opal/index.js';
 	import type { Column } from '#lib/components/opal/index.js';
 	import { qty } from '#lib/format.js';
 	import type { VersionPart } from '@opal/shared';
@@ -8,6 +8,8 @@
 	interface PartRow {
 		partId: number;
 		quantity: string;
+		usage?: string;
+		notes?: string;
 	}
 
 	let {
@@ -36,7 +38,9 @@
 						>{partById.get(r.partId)?.internalPn ?? '—'}</a
 					>
 				{:else if col.key === 'name'}
-					{partById.get(r.partId)?.name ?? '—'}
+					{partById.get(r.partId)?.name ?? '—'}{#if r.usage === 'tooling'}
+						<State value="tooling" tone="info" class="ml-1.5" />{/if}
+					{#if r.notes}<span class="ml-1.5 text-muted-foreground">{r.notes}</span>{/if}
 				{:else}
 					{qty(r.quantity, partById.get(r.partId)?.unitOfMeasure)}
 				{/if}

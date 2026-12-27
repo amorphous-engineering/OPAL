@@ -136,6 +136,7 @@ export type ReportExecutionRow = z.infer<typeof zReportExecutionRow>;
 
 // ---------------------------------------------------------------- analytics
 
+/** Each a day or an instant. A bare day covers the whole day, in UTC. */
 const zWindow = {
 	from: z.string().max(MAX_SHORT).optional(),
 	to: z.string().max(MAX_SHORT).optional()

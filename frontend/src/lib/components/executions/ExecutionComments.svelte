@@ -9,7 +9,7 @@
 	import { ActionLink, Avatar, Section, Timestamp } from '#lib/components/opal/index.js';
 	import Prose from '#lib/components/procedures/Prose.svelte';
 	import { cn } from '#lib/utils.js';
-	import type { ExecutionStore } from '#lib/execution/store.svelte.js';
+	import { unsaved, type ExecutionStore } from '#lib/execution/store.svelte.js';
 
 	let { store, class: className }: { store: ExecutionStore; class?: string } = $props();
 
@@ -43,7 +43,7 @@
 		const body = draft.trim();
 		if (!body || sending) return;
 		sending = true;
-		if (await store.addComment(body)) draft = '';
+		if (await store.addComment(body)) draft = unsaved(draft, body);
 		sending = false;
 	}
 

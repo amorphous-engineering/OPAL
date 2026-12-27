@@ -2,7 +2,7 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IMPORTED_EXIT, importingResponse, importInPlace, openSchemaImportDb, runImportChild } from '../src/import/index.ts';
@@ -75,6 +75,51 @@ describe('opal serve', () => {
 		const out = await new Response(proc.stdout).text();
 		expect(out).toContain('Imported the OPAL 1.3.2 database');
 		expect(out).toContain('Importing: parts and purchasing');
+	}, 90_000);
+
+	/** Imports the released 1.4 database, serves it, and ends the process with a signal. */
+	async function servedThenStopped(dir: string, signal: 'SIGTERM' | 'SIGKILL') {
+		released('v1.4.0-beta.3', dir);
+		const port = freePort();
+		const proc = serve(dir, port);
+		const up = await waitFor(async () => {
+			const res = await fetch(`http://127.0.0.1:${port}/api/health`).catch(() => null);
+			return !!res?.ok && ((await res.json()) as { status?: string }).status !== 'importing';
+		});
+		proc.kill(signal);
+		await proc.exited;
+		expect(up).toBe(true);
+	}
+
+	test('a stop closes the database and leaves nothing in the write-ahead log, with plugins off too', async () => {
+		const dir = tmp();
+		await servedThenStopped(dir, 'SIGTERM');
+		// The SQLite of macOS keeps the file and empties it.
+		const wal = join(dir, 'opal.db-wal');
+		expect(existsSync(wal) ? statSync(wal).size : 0).toBe(0);
+	}, 90_000);
+
+	test.skipIf(process.platform === 'win32')('the commands in QUICKSTART.md that go back to 1.x keep both databases readable, also after a crash', async () => {
+		const home = tmp();
+		const dir = join(home, '.local/share/opal');
+		mkdirSync(dir, { recursive: true });
+		mkdirSync(join(home, '.local/bin'), { recursive: true });
+		writeFileSync(join(home, '.local/bin/opal.before-v2'), '1.x');
+		await servedThenStopped(dir, 'SIGKILL');
+		const quickstart = readFileSync(join(import.meta.dir, '../../QUICKSTART.md'), 'utf8');
+		const commands = [...quickstart.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]!).find((b) => b.includes('opal.legacy.db'))!;
+		const run = Bun.spawnSync(['sh', '-ec', commands], { env: { ...process.env, HOME: home } });
+		expect(run.stderr.toString()).toBe('');
+		const count = (file: string, table: string) => {
+			const db = new Database(join(dir, file));
+			try {
+				return (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+			} finally {
+				db.close();
+			}
+		};
+		expect(count('opal.db', 'procedure_instance')).toBeGreaterThan(0);
+		expect(count('opal.v2.db', 'execution')).toBe(count('opal.db', 'procedure_instance'));
 	}, 90_000);
 
 	test('a refused import stops the start, says why, and leaves the file', async () => {

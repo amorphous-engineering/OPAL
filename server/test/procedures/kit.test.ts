@@ -152,6 +152,20 @@ describe('procedure outputs', () => {
 	});
 });
 
+describe('serialized outputs', () => {
+	test('a serialized output plans whole units; a bulk output takes any quantity', async () => {
+		const s = await fx();
+		const unit = await s.part('Fin');
+		const half = await s.call('POST', `/procedures/${s.pid}/outputs`, { partId: unit.id, quantity: '1.5' });
+		expect(half.status).toBe(422);
+		expect(half.json.fields.quantity).toContain('whole units');
+		const out = await s.ok('POST', `/procedures/${s.pid}/outputs`, { partId: unit.id, quantity: '2' });
+		expect((await s.call('PATCH', `/procedures/${s.pid}/outputs/${out.id}`, { quantity: '2.5' })).status).toBe(422);
+		const resin = await s.ok('POST', '/parts', { name: 'Resin', tier: 3, trackingType: 'bulk' });
+		expect((await s.ok('POST', `/procedures/${s.pid}/outputs`, { partId: resin.id, quantity: '1.5' })).quantity).toBe('1.5');
+	});
+});
+
 describe('op dependencies', () => {
 	async function ops(n: number) {
 		const s = await fx();

@@ -54,9 +54,11 @@
 		}
 		busy = true;
 		try {
+			// A number input binds null once it is cleared.
+			const price = String(cost ?? '').trim();
 			const body = {
 				qtyOrdered: String(qty).trim(),
-				unitCost: String(cost).trim() === '' ? null : String(cost).trim(),
+				unitCost: price || null,
 				destination: destination.trim() || null,
 				notes: notes.trim() || null
 			};

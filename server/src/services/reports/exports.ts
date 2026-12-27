@@ -6,8 +6,10 @@ import {
 	type ReportExecutionRow
 } from '@opal/shared';
 import type { Ctx } from '../../context.ts';
+import { displayOutput } from '../../numbers.ts';
 import { stockByPart, listStock, lowStockPartIds } from '../inventory/index.ts';
 import * as issues from '../issues/service.ts';
+import { numbersFor } from '../org/project.ts';
 import * as parts from '../parts/index.ts';
 import * as risks from '../risks/service.ts';
 import { clip, toCsv } from './csv.ts';
@@ -24,10 +26,16 @@ function allPages<T>(page: (cursor: string | undefined) => { items: T[]; next: s
 	return rows;
 }
 
-/** A date or instant from a query string, as an ISO instant. A bare date is the start of that day (UTC). */
-function bound(v: string | undefined, name: string): string | undefined {
+/** Rows with their numbers at the display width. The API does not rewrite a finished CSV file. */
+const shown = <T>(ctx: Ctx, rows: T[]): T[] => displayOutput(rows, numbersFor(ctx.db));
+
+/**
+ * A date or instant from a query string, as an ISO instant. A bare date covers its whole day (UTC), as
+ * in the audit list: `from` is its first instant and `to` its last.
+ */
+function bound(v: string | undefined, name: 'from' | 'to'): string | undefined {
 	if (!v) return undefined;
-	const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00.000Z` : v);
+	const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T${name === 'to' ? '23:59:59.999' : '00:00:00.000'}Z` : v);
 	if (Number.isNaN(ms)) throw new OpalError(422, 'invalid_input', 'Invalid input', { [name]: 'must be ISO 8601' });
 	return new Date(ms).toISOString();
 }
@@ -40,7 +48,7 @@ function inWindow(at: string, from?: string, to?: string): boolean {
 
 export function partsCsv(ctx: Ctx, f: { category?: string; lowStock?: boolean }): string {
 	const stock = new Map(
-		allPages((cursor) => stockByPart(ctx, { limit: 500, sort: 'part', order: 'asc', cursor })).map((s) => [s.partId, s])
+		shown(ctx, allPages((cursor) => stockByPart(ctx, { limit: 500, sort: 'part', order: 'asc', cursor }))).map((s) => [s.partId, s])
 	);
 	const low = f.lowStock ? new Set(lowStockPartIds(ctx)) : null;
 	const rows = allPages((cursor) =>
@@ -48,7 +56,7 @@ export function partsCsv(ctx: Ctx, f: { category?: string; lowStock?: boolean })
 	).filter((p) => !low || low.has(p.id));
 	return toCsv(
 		['Part Number', 'External PN', 'Name', 'Category', 'Description', 'Unit', 'Procurement', 'State', 'Total Quantity', 'Locations'],
-		rows.map((p) => [
+		shown(ctx, rows).map((p) => [
 			p.internalPn,
 			p.externalPn,
 			p.name,
@@ -70,7 +78,7 @@ export function inventoryCsv(ctx: Ctx, f: { location?: string }): string {
 	const want = f.location?.toLowerCase();
 	return toCsv(
 		['OPAL Number', 'Part Number', 'External PN', 'Part Name', 'Quantity', 'Location', 'Lot Number', 'Serial Number', 'Last Counted', 'Last Updated'],
-		rows
+		shown(ctx, rows)
 			.filter((r) => !want || r.location.toLowerCase().includes(want))
 			.map((r) => [
 				r.opalNumber,
@@ -123,7 +131,7 @@ export function executionsCsv(ctx: Ctx, f: ExecutionReportFilter): string {
 	const rows = executions(ctx, f).sort((a, b) => b.id - a.id);
 	return toCsv(
 		['ID', 'Procedure', 'Version', 'Work Order', 'Status', 'Created At', 'Started At', 'Completed At', 'Duration (min)', 'Steps Completed', 'Total Steps', 'Priority'],
-		rows.map((r) => [
+		shown(ctx, rows).map((r) => [
 			r.id,
 			r.procedure,
 			r.version,
@@ -191,7 +199,7 @@ export function issuesCsv(ctx: Ctx, f: IssueReportFilter): string {
 	const rows = issueRows(ctx, f).sort((a, b) => b.id - a.id);
 	return toCsv(
 		['Issue', 'Title', 'Type', 'Status', 'State', 'Priority', 'Containment', 'Description', 'Assigned To', 'Execution', 'Linked Parts', 'Created At', 'Updated At'],
-		rows.map((i) => [
+		shown(ctx, rows).map((i) => [
 			i.issueNumber,
 			i.title,
 			i.issueType,
@@ -248,7 +256,7 @@ export function risksCsv(ctx: Ctx, f: { disposition?: string; minScore?: number;
 	);
 	return toCsv(
 		['Risk', 'Title', 'Disposition', 'Probability', 'Impact', 'Score', 'Severity', 'Residual Probability', 'Residual Impact', 'Residual Score', 'Owner', 'Statement', 'Narrative', 'Last Reviewed At', 'Created At'],
-		rows.map((r) => [
+		shown(ctx, rows).map((r) => [
 			r.riskNumber,
 			r.title,
 			r.disposition,

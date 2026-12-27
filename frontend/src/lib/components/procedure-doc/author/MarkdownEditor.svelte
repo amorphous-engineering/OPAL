@@ -5,10 +5,11 @@
 	import type { Snippet } from 'svelte';
 	import * as Toolbar from '#lib/components/ui/toolbar/index.js';
 	import { MarkdownField } from '#lib/components/markdown/index.js';
-	import { toastError } from '#lib/components/opal/index.js';
 	import { useDoc } from '../controller.js';
+	import type { DocStep } from '../types.js';
 
 	let {
+		step,
 		value,
 		onchange,
 		label,
@@ -17,6 +18,7 @@
 		badge,
 		between
 	}: {
+		step: DocStep;
 		value: string | null;
 		onchange: (v: string) => void;
 		label: string;
@@ -35,13 +37,11 @@
 	async function upload(files: File[]) {
 		for (const f of files.filter((x) => x.type.startsWith('image/'))) {
 			uploading++;
-			try {
-				field?.insert((await au.uploadInline(f)) + '\n');
-			} catch (e) {
-				toastError(e, 'Image upload failed');
-			} finally {
-				uploading--;
-			}
+			await au.uploadInline(step, f, (markdown) => {
+				field?.insert(markdown);
+				return !!field;
+			});
+			uploading--;
 		}
 	}
 </script>

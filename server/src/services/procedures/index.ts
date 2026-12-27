@@ -9,11 +9,13 @@ import {
 	notFound,
 	parseQty
 } from '@opal/shared';
-import { and, eq, inArray, like, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
+	dataset,
+	issue,
 	kitItem,
 	part,
 	project,
@@ -28,10 +30,11 @@ import { insert, remove, update } from '../../write.ts';
 import { nextDesignator } from '../designators.ts';
 import { detachAll } from '../platform/attachments.ts';
 import { type ProcedureRow, draftRow, presentDraft, procedureRow, stepRows } from './draft.ts';
-import { buildSnapshot, snapshotsEquivalent } from './snapshot.ts';
+import { buildSnapshot, freezeInlineLinks, snapshotsEquivalent } from './snapshot.ts';
 import { addStep, copyAttachment, copyStepContent, invalid, removeStepDeep, setDependencies } from './steps.ts';
 import { addKit } from './kit.ts';
 import { checkRoleScope } from '../org/roles.ts';
+import { textMatch } from '../platform/search.ts';
 
 export type ProcedureOut = z.output<typeof zProcedure>;
 
@@ -112,7 +115,10 @@ export function hasUnpublishedChanges(ctx: Pick<Ctx, 'db'>, r: ProcedureRow): bo
 	if (r.currentVersionId === null) return null;
 	const current = ctx.db.select().from(procedureVersion).where(eq(procedureVersion.id, r.currentVersionId)).get();
 	if (!current) return null;
-	return !snapshotsEquivalent(buildSnapshot(ctx, r.id), current.content);
+	const was = current.content;
+	// An older version can hold an attachment link in its description. That is no edit of the draft.
+	const description = freezeInlineLinks(ctx.db, was.procedure.description);
+	return !snapshotsEquivalent(buildSnapshot(ctx, r.id), { ...was, procedure: { ...was.procedure, description } });
 }
 
 export function presentProcedure(ctx: Pick<Ctx, 'db'>, r: ProcedureRow): ProcedureOut {
@@ -146,8 +152,6 @@ export function list(
 		dir: 'asc' | 'desc';
 	}
 ) {
-	const term = input.q?.trim();
-	const like_ = term ? `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
 	const rows = ctx.db
 		.select()
 		.from(procedure)
@@ -156,13 +160,7 @@ export function list(
 				input.status ? eq(procedure.status, input.status) : undefined,
 				input.projectId ? eq(procedure.projectId, input.projectId) : undefined,
 				input.procedureType ? eq(procedure.procedureType, input.procedureType) : undefined,
-				like_
-					? or(
-							sql`${procedure.templateNumber} LIKE ${like_} ESCAPE '\\'`,
-							sql`${procedure.name} LIKE ${like_} ESCAPE '\\'`,
-							sql`${procedure.description} LIKE ${like_} ESCAPE '\\'`
-						)
-					: undefined
+				textMatch(ctx.db, input.q, procedure.templateNumber, procedure.name, procedure.description)
 			)
 		)
 		.all();
@@ -254,13 +252,31 @@ export function reinstateProcedure(ctx: Ctx, id: number, reason: string): Proced
 	return presentProcedure(ctx, update(ctx, procedure, id, { status, statusReason: reason.trim() }));
 }
 
-/** A procedure that was never published has nothing that references it: it goes. */
+/** Refuse to remove a draft that another record names: an issue as its corrective action, a dataset as its source. */
+function requireUnnamed(db: Db, row: ProcedureRow): void {
+	const names = [
+		...db.select({ n: issue.issueNumber, status: issue.status }).from(issue).where(eq(issue.correctiveProcedureId, row.id)).all()
+			.map((i) => ({ n: i.n, final: i.status === 'void' ? 'void' : null })),
+		...db.select({ n: dataset.name, state: dataset.state }).from(dataset).where(eq(dataset.procedureId, row.id)).all()
+			.map((d) => ({ n: `dataset ${d.n}`, final: d.state === 'archived' ? 'archived' : null }))
+	];
+	if (!names.length) return;
+	// A void issue and an archived dataset take no edit, so their link stays.
+	const final = names.filter((x) => x.final);
+	const next = final.length
+		? `${final.map((x) => `${x.n} is ${x.final}`).join(', ')} and keeps its link, so ${row.templateNumber} cannot be deleted`
+		: 'Remove the link there first';
+	throw conflict('procedure_in_use', `${row.templateNumber} is named by ${names.map((x) => x.n).join(', ')}. ${next}`);
+}
+
+/** A procedure that was never published goes, unless another record names it. */
 export function deleteProcedure(ctx: Ctx, id: number): void {
 	const row = procedureRow(ctx.db, id);
 	const published = ctx.db.select({ id: procedureVersion.id }).from(procedureVersion).where(eq(procedureVersion.procedureId, id)).get();
 	if (published) {
 		throw conflict('has_versions', `${row.templateNumber} was published. Mark it obsolete instead of deleting it`);
 	}
+	requireUnnamed(ctx.db, row);
 	const all = stepRows(ctx.db, id);
 	for (const s of all.filter((x) => x.parentStepId === null)) removeStepDeep(ctx, s, all);
 	for (const k of ctx.db.select().from(kitItem).where(eq(kitItem.procedureId, id)).all()) remove(ctx, kitItem, k.id);
@@ -283,11 +299,13 @@ export function clone(
 	input: { id: number; newName?: string; copyKit: boolean; copyOutputs: boolean }
 ): Procedure {
 	const source = procedureRow(ctx.db, input.id);
+	requireOpenProject(ctx.db, source.projectId);
 	const copy = insert(ctx, procedure, {
 		templateNumber: nextDesignator(ctx, 'T'),
 		projectId: source.projectId,
 		name: input.newName ?? `Copy of ${source.name}`,
-		description: source.description,
+		// The files stay with the source, which can be deleted, so the text links the blobs.
+		description: freezeInlineLinks(ctx.db, source.description),
 		procedureType: source.procedureType,
 		status: 'draft',
 		currentVersionId: null
@@ -302,7 +320,7 @@ export function clone(
 			isContingency: s.isContingency,
 			position: s.position,
 			title: s.title,
-			instructions: s.instructions,
+			instructions: freezeInlineLinks(ctx.db, s.instructions),
 			dataSchema: s.dataSchema ? structuredClone(s.dataSchema) : null,
 			signoffs: s.signoffs ? structuredClone(s.signoffs) : null,
 			performer: s.performer,

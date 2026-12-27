@@ -221,6 +221,61 @@ describe('editing', () => {
 	});
 });
 
+describe('what each state still lets a person write', () => {
+	const OBSERVED = [
+		{ title: 'Nothing wrong' },
+		{ description: 'x' },
+		{ shouldBe: '9 mm' },
+		{ actual: null },
+		{ stepsToReproduce: 'x' },
+		{ expectedBehavior: 'x' },
+		{ actualBehavior: 'x' },
+		{ expectedBenefit: 'x' }
+	];
+	const nc = { title: 'Scratch', issueType: 'non_conformance', shouldBe: '10 mm', actual: '9 mm' };
+
+	test('a signed disposition freezes the observation and the project, and the resolution stays open', async () => {
+		const { raise, sign, call, db } = await setup();
+		const other = createTestProject(db, 'B');
+		const i = await raise(nc);
+		await sign(i.id);
+		for (const body of [...OBSERVED, { projectId: other.id }]) {
+			const r = await call('PATCH', `/issues/${i.id}`, body);
+			expect([body, r.status, r.body.error]).toEqual([body, 409, 'issue_state']);
+		}
+		expect((await call('GET', `/issues/${i.id}`)).body).toMatchObject(nc);
+		const open = { rootCause: 'Worn tool', correctiveAction: 'Changed the tool', priority: 'high', assignedToId: null };
+		expect((await call('PATCH', `/issues/${i.id}`, open)).status).toBe(200);
+		// The same words are not a change.
+		expect((await call('PATCH', `/issues/${i.id}`, { title: 'Scratch', rootCause: 'Worn cutter' })).status).toBe(200);
+	});
+
+	test('a started task keeps its observation', async () => {
+		const { raise, call } = await setup();
+		const i = await raise({ title: 'Label the rack' });
+		expect((await call('PATCH', `/issues/${i.id}`, { title: 'Label both racks' })).status).toBe(200);
+		await call('POST', `/issues/${i.id}/start`);
+		expect((await call('PATCH', `/issues/${i.id}`, { title: 'Paint the rack' })).status).toBe(409);
+	});
+
+	test('an issue in review takes no edit but a corrective action that is still blank', async () => {
+		const { raise, sign, call, admin } = await setup();
+		const i = await raise(nc);
+		await sign(i.id);
+		await call('PATCH', `/issues/${i.id}`, { rootCause: 'Worn tool' });
+		await call('POST', `/issues/${i.id}/review`);
+		const edits = [...OBSERVED, { rootCause: 'None' }, { priority: 'low' }, { assignedToId: admin.id }, { executionId: 4 }];
+		for (const body of edits) {
+			const r = await call('PATCH', `/issues/${i.id}`, body);
+			expect([body, r.status]).toEqual([body, 409]);
+		}
+		expect((await call('PATCH', `/issues/${i.id}`, { correctiveAction: 'Changed the tool' })).status).toBe(200);
+		expect((await call('PATCH', `/issues/${i.id}`, { correctiveAction: 'None' })).status).toBe(409);
+		await call('POST', `/issues/${i.id}/review/return`, { comment: 'say which tool' });
+		expect((await call('PATCH', `/issues/${i.id}`, { correctiveAction: 'Changed cutter 4' })).status).toBe(200);
+	});
+});
+
 describe('disposition', () => {
 	test('signing records type, rationale, signer and time, and the issue stays open', async () => {
 		const { raise, sign, admin } = await setup();
@@ -599,6 +654,37 @@ describe('containment', () => {
 		await sign(i.id);
 		const r = await call('POST', `/issues/${i.id}/containment`, { containment: 'step' });
 		expect(r.status).toBe(200);
+	});
+
+	test('a signed issue stays in work when its containment goes to advisory', async () => {
+		const { raise, call, sign } = await setup();
+		const i = await raise({ issueType: 'anomaly', containment: 'wo' });
+		await sign(i.id);
+		const r = await call('POST', `/issues/${i.id}/containment`, { containment: 'advisory' });
+		expect(r.body).toMatchObject({ containment: 'advisory', dispositioned: true, ticketState: 'in_work' });
+		const ids = async (state: string) => (await call('GET', `/issues?state=${state}`)).body.items.map((x: any) => x.id);
+		expect(await ids('in_work')).toEqual([i.id]);
+		expect(await ids('pending')).toEqual([]);
+		expect((await call('POST', `/issues/${i.id}/review`)).body.ticketState).toBe('in_review');
+	});
+
+	test('the containment of an issue in review or done does not change until it goes back to work', async () => {
+		const { raise, call } = await setup();
+		const i = await raise();
+		const widen = () => call('POST', `/issues/${i.id}/containment`, { containment: 'wo' });
+		const p = (path: string, body?: object) => call('POST', `/issues/${i.id}/${path}`, body);
+		await p('start');
+		await p('review');
+		const inReview = await widen();
+		expect(inReview.status).toBe(409);
+		expect(inReview.body.message).toContain('return it to work');
+		await p('signoff');
+		const done = await widen();
+		expect(done.status).toBe(409);
+		expect(done.body.message).toContain('reopen it');
+		expect((await call('GET', `/issues/${i.id}`)).body.containment).toBe('advisory');
+		await p('reopen', { reason: 'found a gap' });
+		expect((await widen()).body).toMatchObject({ containment: 'wo', isBlocking: true });
 	});
 
 	test('an omitted boundary is kept and an explicit null clears it', async () => {

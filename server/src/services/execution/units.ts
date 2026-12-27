@@ -29,6 +29,11 @@ import { checkCompletion, markInWork } from './steps.ts';
 
 const refuse = (message: string, status = 409) => new OpalError(status, 'step_blocked', message);
 
+/** A draft redline is pencil that can still be deleted, so no record of work hangs on it. */
+function requireReleased(row: Row, what: string) {
+	if (row.draft) throw new OpalError(409, 'redline_draft', `${row.number} is part of a draft redline; ${what} there until it is released`);
+}
+
 /** A unit can change while its OP is workable and the order is open. */
 const pencil = (m: Model, u: UnitRow) => isActive(m.exec) && m.byId.get(u.stepExecutionId)?.se.status === 'pending';
 
@@ -132,6 +137,7 @@ export function listUnits(ctx: Pick<Ctx, 'db'>, executionId: number) {
 function requireWorkableOp(m: Model, stepId: number): Row {
 	if (!isActive(m.exec)) throw refuse(`A work order that is ${m.exec.status.replace('_', ' ')} names no more units`);
 	const row = getRow(m, stepId);
+	requireReleased(row, 'no unit is named');
 	if (row.level !== 0) throw refuse('Units are named on an OP, not on a sub-step', 422);
 	if (row.se.status !== 'pending') throw refuse(`OP ${row.number} is done: its units are on record`);
 	return row;
@@ -250,6 +256,7 @@ export function removeComponent(
 	const m = loadModel(ctx.db, input.id);
 	if (!isActive(m.exec)) throw refuse(`Nothing comes out of a unit on a work order that is ${m.exec.status.replace('_', ' ')}`);
 	const row = getRow(m, input.stepId);
+	requireReleased(row, 'nothing is removed');
 	if (row.se.status !== 'pending') throw refuse(`Step ${row.number} is done: record the removal on a step still open`);
 	const { stockId: assemblyId } = boundStock(m, input.unitId);
 	const comp = ctx.db

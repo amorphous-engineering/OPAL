@@ -286,7 +286,9 @@ const stepRow = (ctx: Pick<Ctx, 'db'>, id: number) => ctx.db.select().from(stepE
 
 issueHooks.resolveStep = (ctx, stepId) => {
 	const r = stepRow(ctx, stepId);
-	return r ? { executionId: r.executionId } : null;
+	if (!r) return null;
+	const draft = r.adhocStepId !== null && loadModel(ctx.db, r.executionId).byId.get(r.id)?.draft === true;
+	return { executionId: r.executionId, draft };
 };
 issueHooks.executionExists = (ctx, id) =>
 	ctx.db.select({ id: execution.id }).from(execution).where(eq(execution.id, id)).get() !== undefined;
@@ -328,7 +330,7 @@ issueHooks.freedSteps = (ctx, executionId, before, after) => {
 };
 
 issueHooks.stepOptions = (ctx, executionId): StepOption[] =>
-	loadModel(ctx.db, executionId).rows.map((r) => ({ id: r.id, label: r.number, title: r.title }));
+	loadModel(ctx.db, executionId).rows.filter((r) => !r.draft).map((r) => ({ id: r.id, label: r.number, title: r.title }));
 
 issueHooks.detailExtras = (ctx, i) => {
 	if (i.executionId === null) return { raisedOpOrder: null, risks: [], redlineOps: [] };
@@ -344,6 +346,7 @@ issueHooks.detailExtras = (ctx, i) => {
 			title: r.title,
 			status: r.se.status,
 			released: !r.draft,
+			open: !done && isActive(m.exec),
 			doneBy: done && r.se.completedById !== null ? (names.get(r.se.completedById) ?? null) : null,
 			doneAt: done ? r.se.completedAt : null
 		};
@@ -376,14 +379,14 @@ export function operators(db: Db, executionId: number): number[] {
 /**
  * A hold changed. Holds are derived, so only a real transition is reported: a second blocking
  * issue on a blocked run is silent, and the run is unblocked when the last blocker clears.
- * Releasing may be the last thing between the run and completion, so completion is rechecked.
+ * A change may free one OP while other issues still hold the run, so completion is always rechecked.
  */
 function onHoldChanged(ctx: Ctx, ch: HoldChange) {
 	const e = ctx.db.select().from(execution).where(eq(execution.id, ch.executionId)).get();
 	if (!e) return;
 	// Raising an issue from its own tab must reach the work order page left open in this one.
 	publish({ type: 'execution_issues_changed', data: { executionId: ch.executionId } });
-	if (!ch.isBlocking) checkCompletion(ctx, ch.executionId);
+	checkCompletion(ctx, ch.executionId);
 	if (ch.wasBlocking === ch.isBlocking) return;
 	const recipients = operators(ctx.db, ch.executionId);
 	const href = `/executions/${e.id}`;

@@ -99,6 +99,25 @@ describe('step images', () => {
 		expect(imgs).toHaveLength(1);
 		expect(imgs[0].sha256).toBe(up.sha256);
 	});
+
+	test('a clone keeps the pictures in its text when the source draft is deleted', async () => {
+		const s = await fx();
+		const form = new FormData();
+		form.set('file', s.png());
+		form.set('ownerType', 'procedure');
+		form.set('ownerId', String(s.pid));
+		form.set('kind', 'inline');
+		const up = (await (await s.app.request('/api/attachments', { method: 'POST', body: form })).json()) as any;
+		const text = `![fig](/api/attachments/${up.id}/download)`;
+		await s.ok('PATCH', `/procedures/${s.pid}`, { description: text });
+		await s.ok('PATCH', `/procedures/${s.pid}/steps/${s.st.id}`, { instructions: text });
+		const clone = await s.ok('POST', `/procedures/${s.pid}/clone`, {});
+		await s.ok('DELETE', `/procedures/${s.pid}`);
+		for (const md of [clone.description, (await s.draft(clone.id))[0].instructions]) {
+			const url = /\((\/api\/[^)]+)\)/.exec(md)![1]!;
+			expect((await s.app.request(url)).status).toBe(200);
+		}
+	});
 });
 
 describe('a step image on a retired template', () => {

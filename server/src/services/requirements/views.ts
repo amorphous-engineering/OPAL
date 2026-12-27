@@ -21,7 +21,7 @@ import type {
 	RequirementVerificationStatus,
 	RequirementWithdrawal
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, ne } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import {
 	auditLog,
@@ -32,9 +32,10 @@ import {
 	requirement,
 	user
 } from '../../db/schema/index.ts';
+import { today } from '../inventory/index.ts';
 import { projectRefs } from '../org/projects.ts'; // added by projects
 import { EDITABLE, isMutable, LIVE, type RequirementRow } from './lifecycle.ts';
-import { lintRow } from './lint.ts';
+import { lintRow, tbrOverdue } from './lint.ts';
 import { readiness, readyRows } from './readiness.ts';
 import { redlineSegments } from './redline.ts';
 
@@ -209,6 +210,10 @@ export function tree(ctx: Ctx, projectId?: number): RequirementTree {
 
 // ---- dossier ----
 
+/** Rows that name this one as parent, finished paper included. One of them is enough to keep the row. */
+export const childCount = (ctx: Pick<Ctx, 'db'>, id: number) =>
+	ctx.db.select({ n: count() }).from(requirement).where(eq(requirement.parentId, id)).get()!.n;
+
 export function dossier(ctx: Ctx, r: RequirementRow): RequirementDossier {
 	const chain: RequirementRow[] = [];
 	const seen = new Set([r.id]);
@@ -328,7 +333,7 @@ export function dossier(ctx: Ctx, r: RequirementRow): RequirementDossier {
 		readiness: mutable ? readiness(ctx, r) : null,
 		lint: mutable ? lintRow(r) : [],
 		// What the server checks: links on this row. A link shown from the baseline in force is not one.
-		canDelete: mutable && !children.length && !own.some((a) => a.againstRevision === r.revision)
+		canDelete: mutable && !childCount(ctx, r.id) && !own.some((a) => a.againstRevision === r.revision)
 	};
 }
 
@@ -453,6 +458,10 @@ export function eventDetail(ctx: Ctx, summary: RequirementEventSummary): Require
 				if ((prev[f] ?? '') !== (r[f] ?? '')) changed.push(f);
 			}
 			if (prev.verificationMethod !== r.verificationMethod) changed.push('verification_method');
+			if (prev.tbd !== r.tbd) changed.push('tbd');
+			if (prev.tbr !== r.tbr) changed.push('tbr');
+			if (prev.tbrOwnerId !== r.tbrOwnerId) changed.push('tbr_owner');
+			if (prev.tbrDue !== r.tbrDue) changed.push('tbr_due');
 			// By number: children follow a parent's revisions, and the rows were not re-parented together.
 			if (parentNumber(ctx, prev) !== parentNumber(ctx, r)) changed.push('parent');
 		}
@@ -479,7 +488,7 @@ const withOwner = (ctx: Pick<Ctx, 'db'>, id: number | null) =>
 		: (ctx.db.select({ name: user.name }).from(user).where(eq(user.id, id)).get()?.name ?? '(no owner)');
 
 /** Live requirements whose TBR closure date has passed. */
-export function overdueTbrs(ctx: Pick<Ctx, 'db'>, at = Date.now(), projectId?: number) {
+export function overdueTbrs(ctx: Pick<Ctx, 'db'>, projectId?: number) {
 	return ctx.db
 		.select()
 		.from(requirement)
@@ -492,11 +501,11 @@ export function overdueTbrs(ctx: Pick<Ctx, 'db'>, at = Date.now(), projectId?: n
 		)
 		.orderBy(asc(requirement.tbrDue))
 		.all()
-		.filter((r) => r.tbrDue !== null && new Date(r.tbrDue).getTime() < at)
+		.filter((r) => r.tbrDue !== null && tbrOverdue(r.tbrDue))
 		.map((r) => ({
 			req: r,
 			owner: withOwner(ctx, r.tbrOwnerId),
-			daysOver: Math.floor((at - new Date(r.tbrDue!).getTime()) / DAY)
+			daysOver: (Date.parse(today()) - Date.parse(r.tbrDue!.slice(0, 10))) / DAY
 		}));
 }
 
@@ -572,7 +581,7 @@ export function summary(ctx: Ctx, projectId?: number): RequirementSummary {
 		verification,
 		readyToBaseline: readyRows(ctx, projectId).length,
 		stale: staleRequirements(ctx, projectId).map(ref),
-		overdueTbrs: overdueTbrs(ctx, Date.now(), projectId).map((o) => ({
+		overdueTbrs: overdueTbrs(ctx, projectId).map((o) => ({
 			...ref(o.req),
 			owner: o.owner,
 			daysOver: o.daysOver,

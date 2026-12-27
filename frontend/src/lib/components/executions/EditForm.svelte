@@ -1,6 +1,7 @@
 <script lang="ts">
 	// EDIT on a work order: project, priority and dates, which stay pencil while it is open. Each
-	// change saves as it is made, and DONE in the header closes the strip.
+	// change saves as it is made, and DONE in the header closes the strip. A date saves on Enter or
+	// when the field is left: each digit of a year is a change, and a whole date, on the way there.
 	import { fromInput, toInput } from '#lib/format.js';
 	import { ErrorBanner, toastError } from '#lib/components/opal/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
@@ -27,7 +28,18 @@
 			projectId = facts.project.id;
 		}
 	}
-	const when = (v: string) => (v ? (fromInput(v) ?? null) : null);
+	function saveDate(
+		field: 'scheduledStartAt' | 'targetCompletionAt',
+		stored: string | null,
+		input: HTMLInputElement
+	) {
+		// Half a date is not a cleared one, and both read as ''.
+		if (input.validity.badInput || input.value === toInput(stored)) return;
+		void save({ [field]: input.value ? (fromInput(input.value) ?? null) : null });
+	}
+	const enter = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+		if (e.key === 'Enter') e.currentTarget.blur();
+	};
 </script>
 
 <form
@@ -70,7 +82,8 @@
 				type="datetime-local"
 				class="font-mono"
 				value={toInput(facts.scheduled_start_at)}
-				onchange={(e) => save({ scheduledStartAt: when(e.currentTarget.value) })}
+				onblur={(e) => saveDate('scheduledStartAt', facts.scheduled_start_at, e.currentTarget)}
+				onkeydown={enter}
 			/>
 		</div>
 		<div class="grid grid-cols-1 gap-1">
@@ -80,7 +93,8 @@
 				type="datetime-local"
 				class="font-mono"
 				value={toInput(facts.target_completion_at)}
-				onchange={(e) => save({ targetCompletionAt: when(e.currentTarget.value) })}
+				onblur={(e) => saveDate('targetCompletionAt', facts.target_completion_at, e.currentTarget)}
+				onkeydown={enter}
 			/>
 		</div>
 	</div>

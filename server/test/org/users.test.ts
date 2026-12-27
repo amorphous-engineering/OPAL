@@ -184,6 +184,18 @@ describe('updating users', () => {
 		expect((await call(admin, 'PATCH', `/users/${admin.id}`, { isAdmin: false })).status).toBe(200);
 	});
 
+	test('a deactivated admin can lose admin while one active admin remains', async () => {
+		const { call, makeUser } = await setup();
+		const admin = makeUser('root', { admin: true });
+		const gone = makeUser('gone', { admin: true });
+		expect((await call(admin, 'PATCH', `/users/${gone.id}`, { isActive: false })).status).toBe(200);
+		const demoted = await call(admin, 'PATCH', `/users/${gone.id}`, { isAdmin: false });
+		expect(demoted.status).toBe(200);
+		expect(demoted.json.isAdmin).toBe(false);
+		// The one active admin is still protected.
+		expect((await call(admin, 'PATCH', `/users/${admin.id}`, { isAdmin: false })).status).toBe(400);
+	});
+
 	test('deactivating a user ends their sessions', async () => {
 		const { db, call, makeUser, addSession } = await setup();
 		const admin = makeUser('root', { admin: true });
@@ -316,6 +328,15 @@ describe('an API token cannot mint or promote a person', () => {
 		// A token with no row is enough for the refusals above; an edit that writes needs a real one for its audit row.
 		const row = db.insert(apiToken).values({ userId: root.id, name: 'agent', tokenHash: 'h1', createdAt: now() }).returning().get();
 		expect((await call({ ...t, tokenId: row.id }, 'PATCH', `/users/${bob.id}`, { jobTitle: 'Tech' })).status).toBe(200);
+	});
+
+	test('no token can deactivate an account, its own included', async () => {
+		const { call, makeUser, db } = await setup();
+		const root = makeUser('root', { admin: true });
+		const bob = makeUser('bob');
+		expect((await call(tokenOf(root, true), 'DELETE', `/users/${bob.id}`)).status).toBe(403);
+		expect((await call(tokenOf(bob, false), 'DELETE', `/users/${bob.id}`)).status).toBe(403);
+		expect(db.select().from(user).where(eq(user.id, bob.id)).get()!.isActive).toBe(true);
 	});
 
 	test('a token that sends back the values an account already has is not changing them', async () => {

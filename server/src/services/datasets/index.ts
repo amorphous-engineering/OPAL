@@ -1,6 +1,7 @@
 /** Datasets and their data points. */
 import {
 	MAX_IMPORT_POINTS,
+	MAX_SHORT,
 	OpalError,
 	conflict,
 	notFound,
@@ -12,15 +13,18 @@ import {
 	type PointValues,
 	type SchemaField,
 	unitSymbol,
-	zPointValue
+	zPointValue,
+	zTimestamp
 } from '@opal/shared';
-import { and, asc, count, desc, eq, gte, isNull, like, lte } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { dataPoint, dataset, user } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import { parseCsv } from '../parts/csv.ts';
+import { textMatch } from '../platform/search.ts';
 import { stepExists, stepSources, type StepSource } from '../execution/sources.ts'; // added by execution
 import { checkPoint, checkSchema, outOfSpecFields, pointProblems } from './validate.ts';
 
@@ -83,15 +87,22 @@ function openRow(ctx: Ctx, id: number): DatasetRow {
 	return r;
 }
 
-const iso = (v: string) => new Date(v).toISOString();
+/** The stored form of a time. An offset can carry one past the four-digit years a timestamp holds. */
+function iso(v: string): string {
+	const at = new Date(v).toISOString();
+	if (!zTimestamp.safeParse(at).success) {
+		const m = `The time '${v}' is outside the years 0000 to 9999`;
+		throw new OpalError(422, 'invalid_input', m, { recordedAt: m });
+	}
+	return at;
+}
 
 export function list(
 	ctx: Ctx,
 	i: { cursor?: string; limit: number; q?: string; projectId?: number; procedureId?: number; state?: DatasetState }
 ) {
-	const q = i.q?.trim();
 	const where = and(
-		q ? like(dataset.name, `%${q}%`) : undefined,
+		textMatch(ctx.db, i.q, dataset.name),
 		i.projectId !== undefined ? eq(dataset.projectId, i.projectId) : undefined, // added by projects
 		i.procedureId !== undefined ? eq(dataset.procedureId, i.procedureId) : undefined,
 		i.state ? eq(dataset.state, i.state) : undefined
@@ -129,6 +140,19 @@ export function create(
 	return present(ctx, r);
 }
 
+/** Values are stored by field name and mean nothing without the unit, so recorded points hold both. */
+function assertFieldsKept(old: DatasetSchema, next: DatasetSchema): void {
+	const after = new Map(next.fields.map((f) => [f.name, f]));
+	for (const f of old.fields) {
+		const n = after.get(f.name);
+		if (n && n.type === f.type && n.unit === f.unit) continue;
+		throw conflict(
+			'has_points',
+			`The dataset has data points, so '${f.name}' keeps its name, type and unit. Add a field, or archive the dataset and start another`
+		);
+	}
+}
+
 export function updateDataset(
 	ctx: Ctx,
 	i: { id: number; projectId?: number; name?: string; description?: string | null; schema?: DatasetSchema; procedureId?: number | null }
@@ -143,6 +167,7 @@ export function updateDataset(
 	if (i.description !== undefined) patch.description = i.description || null;
 	if (i.schema !== undefined) {
 		checkSchema(i.schema);
+		if (pointCount(ctx, i.id) > 0) assertFieldsKept(cur.schema, i.schema);
 		patch.schema = i.schema;
 	}
 	if (i.procedureId !== undefined) patch.procedureId = i.procedureId;
@@ -284,12 +309,18 @@ function cell(v: unknown, isText: boolean): string {
 	return /[",\r\n]/.test(out) ? `"${out.replaceAll('"', '""')}"` : out;
 }
 
+/** Undo the guard that `cell` puts before a formula leader. */
+const unguard = (s: string) => (/^'[=+\-@\t\r]/.test(s) ? s.slice(1) : s);
+
+/** A field's column heading: the unit symbol rides in it. */
+const heading = (f: SchemaField) => (f.unit ? `${f.name} [${unitSymbol(f.unit)}]` : f.name);
+
 const csvTime = (t: string) => t.replace(/\.000Z$/, 'Z');
 
 export function exportCsv(ctx: Ctx, id: number): string {
 	const ds = row(ctx, id);
-	// The unit symbol rides in the header; one flag column names the spec fields a point misses.
-	const heads = ds.schema.fields.map((f) => (f.unit ? `${f.name} [${unitSymbol(f.unit)}]` : f.name));
+	const heads = ds.schema.fields.map(heading);
+	// One flag column names the spec fields a point misses.
 	const flagged = ds.schema.fields.some((f) => f.spec);
 	const points = ctx.db
 		.select()
@@ -311,12 +342,26 @@ export function exportCsv(ctx: Ctx, id: number): string {
 const TRUE = new Set(['true', 'yes', '1']);
 const FALSE = new Set(['false', 'no', '0']);
 
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * A `recorded_at` cell as an instant, or null. Date.parse alone takes almost any text: a spreadsheet
+ * serial is a year, elapsed seconds are months, and February 30 is in March.
+ */
+function importTime(raw: string): string | null {
+	const day = ISO_TIME.exec(raw)?.[1];
+	if (!day || !z.iso.date().safeParse(day).success) return null;
+	const ms = Date.parse(raw);
+	if (Number.isNaN(ms)) return null;
+	const at = new Date(ms).toISOString();
+	return zTimestamp.safeParse(at).success ? at : null;
+}
+
 function parseCell(f: SchemaField, raw: string): string | number | boolean {
 	const s = raw.trim();
 	if (f.type === 'number') return s !== '' && Number.isFinite(Number(s)) ? Number(s) : s;
 	if (f.type === 'boolean') return TRUE.has(s.toLowerCase()) ? true : FALSE.has(s.toLowerCase()) ? false : s;
-	// Undo the export's formula guard.
-	return f.type === 'text' && /^'[=+\-@\t\r]/.test(raw) ? raw.slice(1) : f.type === 'text' ? raw : s;
+	return f.type === 'text' ? unguard(raw) : s;
 }
 
 /** Import points from CSV: the header names the fields, `recorded_at` is optional. All or nothing. */
@@ -337,30 +382,48 @@ export function importPoints(ctx: Ctx, id: number, text: string) {
 		const m = `At most ${maxCols} columns: one per field, recorded_at and out_of_spec`;
 		throw new OpalError(422, 'invalid_input', m, { csv: m });
 	}
-	const byName = new Map(ds.schema.fields.map((f) => [f.name.toLowerCase(), f]));
-	const seen = new Set<string>();
+	// No field name is this long. Refused by its position, before any pattern reads the text.
+	const long = header.findIndex((h) => h.length > MAX_SHORT);
+	if (long >= 0) {
+		const m = `The name of column ${long + 1} is longer than ${MAX_SHORT} characters`;
+		throw new OpalError(422, 'invalid_input', m, { [`column ${long + 1}`]: m });
+	}
+	// A header names a field exactly, by its name or its export heading. Else it matches without the
+	// unit and in any case, when only one field answers to that.
+	const exact = new Map([
+		...ds.schema.fields.map((f) => [heading(f), f] as const),
+		...ds.schema.fields.map((f) => [f.name, f] as const)
+	]);
+	const loose = new Map<string, SchemaField | null>();
+	for (const f of ds.schema.fields) {
+		const key = f.name.toLowerCase();
+		loose.set(key, loose.has(key) ? null : f);
+	}
+	const seen = new Set<string | SchemaField>();
 	let timeCol = -1;
 	const cols: (SchemaField | null)[] = [];
 	const problems: Record<string, string> = {};
 	header.forEach((h, c) => {
-		// Undo the export: "depth [in]" names the field depth; the out_of_spec column is output only.
-		let key = h.replace(/\s*\[[^\]]*\]$/, '').toLowerCase();
+		// Undo the export: the formula guard, and "depth [in]" names the field depth.
+		const name = unguard(h);
+		let key = name.replace(/\s*\[[^\]]*\]$/, '').toLowerCase();
 		if (key === 'recordedat') key = 'recorded_at';
-		if (seen.has(key)) {
+		if (key === 'recorded_at' && timeCol < 0) {
+			timeCol = c;
+			seen.add(key);
+			cols.push(null);
+			return;
+		}
+		const f = exact.get(h) ?? exact.get(name) ?? loose.get(key) ?? null;
+		if (seen.has(f ?? key)) {
 			cols.push(null);
 			problems[`column ${c + 1}`] = `Column '${h}' is used twice`;
 			return;
 		}
-		seen.add(key);
-		if (key === 'out_of_spec') cols.push(null);
-		else if (key === 'recorded_at') {
-			timeCol = c;
-			cols.push(null);
-		} else if (byName.has(key)) cols.push(byName.get(key)!);
-		else {
-			cols.push(null);
-			problems[`column ${c + 1}`] = `Unknown column '${h}'`;
-		}
+		seen.add(f ?? key);
+		cols.push(f);
+		// The out_of_spec column is output only.
+		if (!f && key !== 'out_of_spec') problems[`column ${c + 1}`] = `Unknown column '${h}'`;
 	});
 	if (Object.keys(problems).length) {
 		throw new OpalError(422, 'invalid_input', Object.values(problems)[0]!, problems);
@@ -382,9 +445,9 @@ export function importPoints(ctx: Ctx, id: number, text: string) {
 		let recordedAt = now();
 		const rawTime = timeCol >= 0 ? (r[timeCol] ?? '').trim() : '';
 		if (rawTime) {
-			const t = Date.parse(rawTime);
-			if (Number.isNaN(t)) problems[`row ${line}`] = `recorded_at '${rawTime}' is not an ISO 8601 time`;
-			else recordedAt = new Date(t).toISOString();
+			const t = importTime(rawTime);
+			if (t === null) problems[`row ${line}`] = `recorded_at '${rawTime}' is not an ISO 8601 time`;
+			else recordedAt = t;
 		}
 		const bad = pointProblems(ds.schema, values);
 		const first = Object.values(bad)[0];

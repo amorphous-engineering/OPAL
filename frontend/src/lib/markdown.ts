@@ -19,6 +19,32 @@ marked.setOptions({ gfm: true, breaks: true });
 const partLinks = partNumberLinks();
 marked.use({ extensions: [partLinks.extension] });
 
+// The parser reads the rest of a paragraph again at each mark, so its time grows with the square of a
+// paragraph full of them. The hooks run first in the parser's loops and count what is left to read.
+// A text over the budget may still be quick, so it also gets a second. The clock alone would let a
+// busy computer cut a short text.
+const PARSE_BUDGET = 10_000_000;
+const PARSE_MS = 1000;
+let spent = 0;
+let deadline = 0;
+function spend(cost: number): false {
+	spent += cost;
+	if (spent > PARSE_BUDGET && performance.now() > deadline)
+		throw new RangeError('The markdown takes too long to parse');
+	return false; // the parser's own rule runs
+}
+marked.use({
+	tokenizer: {
+		escape: (src) => spend(src.length),
+		// Each level of a quote parses its lines again.
+		blockquote: (src) => spend(src.trimStart()[0] === '>' ? 10 * src.length : 0),
+		// A block inside a list item. Each one costs several passes over the rest of the item.
+		space(src) {
+			return spend(this.lexer.state.top ? 0 : 10 * src.length);
+		}
+	}
+});
+
 const FORBID_TAGS = [
 	// Inputs and controls. A GFM task list's checkbox is the exception; see tidy().
 	'form',
@@ -96,6 +122,12 @@ function tidy(node: Element): void {
 	}
 }
 
+/** Text the parser cannot handle still reads: as it was typed, with its line breaks. */
+function plain(source: string): string {
+	const escaped = source.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+	return `<p>${escaped.replace(/\r\n?|\n/g, '<br>')}</p>`;
+}
+
 let hooked = false;
 
 export function markdown(source: string | null | undefined): string {
@@ -104,10 +136,18 @@ export function markdown(source: string | null | undefined): string {
 		DOMPurify.addHook('afterSanitizeAttributes', tidy);
 		hooked = true;
 	}
-	const html = partLinks.using(
-		numbersIn(source),
-		() => marked.parse(source, { async: false }) as string
-	);
+	const numbers = numbersIn(source);
+	let html: string;
+	// A long run of spaces is quadratic inside one rule of the parser, where no hook can count.
+	spent = Math.max(0, ...(source.match(/ {1000,}/g) ?? []).map((run) => run.length)) ** 2;
+	deadline = spent > PARSE_BUDGET ? 0 : performance.now() + PARSE_MS;
+	try {
+		html = partLinks.using(numbers, () => marked.parse(source, { async: false }) as string);
+	} catch {
+		// Deep nesting overflows the parser's stack. A comment or a note cannot be deleted, so a throw
+		// here would close its record's page for good.
+		html = plain(source);
+	}
 	return DOMPurify.sanitize(html, {
 		USE_PROFILES: { html: true },
 		FORBID_TAGS,

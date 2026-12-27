@@ -20,7 +20,7 @@
 	];
 </script>
 
-<DataTable {rows} {columns} emptyLabel="Captured data" key={(r) => `${r.step_order}-${r.field}`}>
+<DataTable {rows} {columns} emptyLabel="Captured data">
 	{#snippet cell(r, col)}
 		{#if col.key === 'at'}
 			<Timestamp value={r.at} />

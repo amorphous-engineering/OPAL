@@ -73,9 +73,15 @@ screen, in links, in exports and in MCP, and moves no stored row.
   (PO) or `nextPartNumber`. Never pad a number yourself.
 - Services, SQL and stored JSON see only the 10-digit form.
 - `runOp` converts at the API boundary (`server/src/numbers.ts`). Output: every string, error
-  message and error field goes through `codec.display`. Input: the fields in `NUMBER_KEYS` go
-  through `codec.canonical`, so `WO-4`, `WO-0004` and `WO-00004` name the same record. `q` goes
-  through `codec.search`, which also finds a partial number.
+  message and error field goes through `codec.display`, except the fields in `TYPED_KEYS` and
+  `LOT_KEYS`, which hold an identifier from outside (a supplier part number, a lot, a serial, a
+  phone number). A CSV file is not rewritten: its writer shows the numbers row by row. Input: the
+  fields in `NUMBER_KEYS` go through `codec.canonical`, so `WO-4`, `WO-0004` and `WO-00004` name the
+  same record. A search text stays as typed. `textMatch` (`platform/search.ts`) looks for it and for
+  its stored form (`codec.search`, which also finds a partial number). Use it for the search of
+  every list.
+- A part number never changes when the scheme changes (prefix, separator, format, tier codes). The
+  settings keep each earlier scheme that a number on record needs, and the codec reads them all.
 - Text that leaves the server outside `runOp` (raw routes, SSE, files) must call
   `numbersFor(db).display()`. A number from a person in a field outside `NUMBER_KEYS` must go through
   `numbersFor(db).canonical()` in the service.

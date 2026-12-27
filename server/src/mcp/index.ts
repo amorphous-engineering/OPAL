@@ -36,7 +36,7 @@ function errorText(e: unknown): string {
 	return errorResponse(e).body.message;
 }
 
-function buildServer(impls: Impl[], db: Db, actor: Actor): Server {
+function buildServer(impls: Impl[], db: Db, actor: Actor, actorNow: () => Actor | Promise<Actor>): Server {
 	const tools = new Map<string, Impl>();
 	// A scoped token (a plugin) sees only the tools it may call; runOp refuses the rest anyway.
 	const scopes = actor.kind === 'token' ? actor.scopes : undefined;
@@ -63,7 +63,7 @@ function buildServer(impls: Impl[], db: Db, actor: Actor): Server {
 			return { isError: true, content: [{ type: 'text' as const, text: `Unknown tool ${req.params.name}` }] };
 		}
 		try {
-			const out = await runOp(impl, db, actor, req.params.arguments ?? {});
+			const out = await runOp(impl, db, actor, req.params.arguments ?? {}, actorNow);
 			return {
 				content: [{ type: 'text' as const, text: JSON.stringify(out) }],
 				// structuredContent must be an object; wrap anything else.
@@ -88,7 +88,7 @@ export function mountMcp(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 			});
 		}
 		// Stateless: a fresh server and transport per request.
-		const server = buildServer(impls, db, actor);
+		const server = buildServer(impls, db, actor, () => resolveActor(c));
 		const transport = new WebStandardStreamableHTTPServerTransport({
 			sessionIdGenerator: undefined,
 			enableJsonResponse: true

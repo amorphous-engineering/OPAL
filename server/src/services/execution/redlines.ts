@@ -24,8 +24,11 @@ import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
 	adhocStep,
+	componentRemoval,
 	dataPoint,
+	execution,
 	executionParticipant,
+	executionUnit,
 	issue,
 	part,
 	signoff,
@@ -35,12 +38,14 @@ import {
 	workInterval
 } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
+import { blockingSql } from '../issues/state.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 
 const invalid = (field: string, message: string) => new OpalError(422, 'invalid_input', message, { [field]: message });
 import { detachAll } from '../platform/index.ts';
-import { type Model, type Row, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
+import { ACTIVE, type Model, type Row, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
 import { stepState } from './present.ts';
+import { checkCompletion } from './steps.ts';
 import { checkDataFields } from '../procedures/steps.ts';
 
 function present(db: Db, m: Model, op: Row): Redline {
@@ -165,7 +170,9 @@ export function createRedline(
 	}
 	checkKits(ctx, input.steps);
 	const strikes = checkStrikes(m, input.strikes ?? [], null);
-	const seq = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === host.id).length + 1;
+	// One past the highest, not the count: a deleted draft must not give its successor a number still in use.
+	const taken = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === host.id).map((r) => Number(/R(\d+)$/.exec(r.number)?.[1] ?? 0));
+	const seq = Math.max(0, ...taken) + 1;
 	const op = insert(ctx, adhocStep, {
 		executionId: m.exec.id,
 		issueId: nc.id,
@@ -183,9 +190,39 @@ export function createRedline(
 	return present(ctx.db, mm, [...mm.rows].find((r) => r.adhoc?.id === op.id)!);
 }
 
+/**
+ * Free step rows before they are removed, or refuse. Notes, labor, signatures, data, units and claims
+ * hang off a step that is still `pending`, and an issue from before 2.0.1 may be anchored there. The
+ * foreign keys would erase the first and clear the second with no audit row. An anchor that holds work
+ * would move its hold, so it refuses. Any other moves to the host step: nothing else could free the
+ * draft, and the draft gates its host. Rule 7: a record that holds work is kept.
+ */
+function freeSteps(ctx: Ctx, verb: 'edit' | 'delete', rows: Row[], hostId: number | null) {
+	const db = ctx.db;
+	const ids = rows.map((r) => r.id);
+	const anchored = or(inArray(issue.raisedStepId, ids), inArray(issue.containmentStepId, ids));
+	const holder = db.select({ n: issue.issueNumber }).from(issue).where(and(anchored, blockingSql)).get();
+	if (holder) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: ${holder.n} is anchored at one of its steps`);
+	const worked =
+		rows.some((r) => r.se.firstFocusedAt !== null || r.se.dataCaptured != null || r.se.startedAt !== null || r.se.skipReason !== null) ||
+		db.select({ id: stepNote.id }).from(stepNote).where(inArray(stepNote.stepExecutionId, ids)).get() ||
+		db.select({ id: workInterval.id }).from(workInterval).where(inArray(workInterval.opStepId, ids)).get() ||
+		db.select({ id: signoff.id }).from(signoff).where(inArray(signoff.stepExecutionId, ids)).get() ||
+		db.select({ id: dataPoint.id }).from(dataPoint).where(inArray(dataPoint.stepExecutionId, ids)).get() ||
+		db.select({ id: executionParticipant.id }).from(executionParticipant).where(inArray(executionParticipant.focusStepId, ids)).get() ||
+		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, ids)).get() ||
+		db.select({ id: executionUnit.id }).from(executionUnit).where(inArray(executionUnit.stepExecutionId, ids)).get() ||
+		db.select({ id: componentRemoval.id }).from(componentRemoval).where(inArray(componentRemoval.stepExecutionId, ids)).get();
+	if (worked) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: work is recorded on it`);
+	const off = (at: number | null) => (at !== null && ids.includes(at) ? hostId : at);
+	for (const i of db.select().from(issue).where(anchored).all()) {
+		update(ctx, issue, i.id, { raisedStepId: off(i.raisedStepId), containmentStepId: off(i.containmentStepId) });
+	}
+}
+
 const releasedRefusal = (op: Row) => new OpalError(409, 'redline_released', `${op.number} is released; a released redline is pen`);
 
-/** Rewrite a draft: its title, its steps and the kit lines it replaces. Nothing in a draft is worked. */
+/** Rewrite a draft: its title, its steps and the kit lines it replaces. The steps are replaced, so nothing may refer to them. */
 export function updateRedline(
 	ctx: Ctx,
 	input: { id: number; redlineId: number; title: string; steps: StepInput[]; strikes?: RedlineStrike[] }
@@ -197,6 +234,7 @@ export function updateRedline(
 	checkKits(ctx, input.steps);
 	const strikes = checkStrikes(m, input.strikes ?? [], op.id);
 	const kids = m.children.get(op.id) ?? [];
+	freeSteps(ctx, 'edit', kids, op.redline!.hostId);
 	for (const k of kids) remove(ctx, stepExecution, k.id);
 	for (const k of kids) remove(ctx, adhocStep, k.adhoc!.id);
 	const row = update(ctx, adhocStep, op.adhoc!.id, { title: input.title.trim(), strikes: strikes.length ? strikes : null });
@@ -222,13 +260,19 @@ export function releaseRedline(ctx: Ctx, input: { id: number; redlineId: number 
 	return present(ctx.db, mm, findOp(mm, op.id));
 }
 
+/** The ops of an issue's redlines on work orders that still run. An ended order takes no more work, so nothing waits on its redlines. */
+const liveOps = (issueId: number) =>
+	and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId), inArray(execution.status, [...ACTIVE]));
+
 /** Release every draft redline of an issue: called as its disposition is signed. */
 export function releaseDrafts(ctx: Ctx, issueId: number): string[] {
 	const drafts = ctx.db
-		.select()
+		.select({ op: adhocStep })
 		.from(adhocStep)
-		.where(and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId), isNull(adhocStep.releasedAt)))
-		.all();
+		.innerJoin(execution, eq(execution.id, adhocStep.executionId))
+		.where(and(liveOps(issueId), isNull(adhocStep.releasedAt)))
+		.all()
+		.map((r) => r.op);
 	const at = now();
 	for (const d of drafts) {
 		const m = loadModel(ctx.db, d.executionId);
@@ -239,13 +283,14 @@ export function releaseDrafts(ctx: Ctx, issueId: number): string[] {
 	return drafts.map((d) => d.number);
 }
 
-/** Redline OPs of an issue that are drafts or not finished, by number. */
+/** Redline OPs of an issue that are drafts or not finished and still can be, by number. */
 export function openRedlines(db: Db, issueId: number): string[] {
 	const ops = db
 		.select({ number: adhocStep.number, status: stepExecution.status })
 		.from(adhocStep)
 		.innerJoin(stepExecution, eq(stepExecution.adhocStepId, adhocStep.id))
-		.where(and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId)))
+		.innerJoin(execution, eq(execution.id, adhocStep.executionId))
+		.where(liveOps(issueId))
 		.all();
 	return ops.filter((o) => !isTerminal(o.status)).map((o) => o.number);
 }
@@ -268,27 +313,13 @@ export function deleteRedline(ctx: Ctx, input: { id: number; redlineId: number }
 		throw new OpalError(409, 'redline_started', 'Cannot delete redline op: op is no longer pending');
 	}
 	const stepIds = [op.id, ...kids.map((k) => k.id)];
-	// Notes, labor, signatures, data and claims hang off a step that is still `pending`, and the
-	// FK cascades would erase them with no audit row. Rule 7: a record that holds work is kept.
-	const db = ctx.db;
-	const worked =
-		[op, ...kids].some((r) => r.se.firstFocusedAt !== null || r.se.dataCaptured != null || r.se.startedAt !== null || r.se.skipReason !== null) ||
-		db.select({ id: stepNote.id }).from(stepNote).where(inArray(stepNote.stepExecutionId, stepIds)).get() ||
-		db.select({ id: workInterval.id }).from(workInterval).where(inArray(workInterval.opStepId, stepIds)).get() ||
-		db.select({ id: signoff.id }).from(signoff).where(inArray(signoff.stepExecutionId, stepIds)).get() ||
-		db.select({ id: dataPoint.id }).from(dataPoint).where(inArray(dataPoint.stepExecutionId, stepIds)).get() ||
-		db.select({ id: executionParticipant.id }).from(executionParticipant).where(inArray(executionParticipant.focusStepId, stepIds)).get() ||
-		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, stepIds)).get() ||
-		db
-			.select({ id: issue.id })
-			.from(issue)
-			.where(or(inArray(issue.raisedStepId, stepIds), inArray(issue.containmentStepId, stepIds)))
-			.get();
-	if (worked) throw new OpalError(409, 'redline_started', 'Cannot delete redline op: work is recorded on it');
+	freeSteps(ctx, 'delete', [op, ...kids], op.redline!.hostId);
 	// Nothing records work now, so the rows below are empty drafts. Each goes through remove().
 	for (const id of stepIds) detachAll(ctx, { type: 'step_execution', id });
 	for (const id of stepIds) remove(ctx, stepExecution, id);
 	for (const k of kids) remove(ctx, adhocStep, k.adhoc!.id);
 	remove(ctx, adhocStep, op.adhoc!.id);
+	// The draft may have been the last thing the order waited on.
+	checkCompletion(ctx, input.id);
 	return { ok: true };
 }

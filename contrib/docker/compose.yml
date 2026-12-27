@@ -17,7 +17,8 @@ services:
   opal:
     image: ghcr.io/amorphous-engineering/opal:2
     restart: unless-stopped
-    # OPAL as PID 1 would ignore SIGTERM, and docker stop would kill it after 10 s. An init passes it on.
+    # Until it listens, OPAL as PID 1 would ignore SIGTERM, and docker stop would kill it after 10 s.
+    # An init passes it on.
     init: true
     # Must own ./data and ./backups. On Unraid, use 99:100 and chown the folders to nobody:users.
     user: "65532:65532"

@@ -28,6 +28,7 @@ import type {
 	DocStep,
 	PartHit,
 	SaveState,
+	SpecDraft,
 	StepEdit,
 	WorkcenterOption
 } from '#lib/components/procedure-doc/index.js';
@@ -38,7 +39,8 @@ import {
 	parseQty,
 	type ProcedureDataField,
 	type ProcedureStepImage,
-	type Qty
+	type Qty,
+	type Spec
 } from '@opal/shared';
 
 /** A quantity the editor shows as a number, from the wire decimal. */
@@ -49,6 +51,8 @@ void parseQty;
 
 const TEXT_DELAY = 700;
 const POLL_MS = 20000;
+/** How often `settle` sends again when edits keep coming while it sends. */
+const SETTLE_ROUNDS = 10;
 /** Templates up to this many steps open every step body by default. */
 const SMALL_DOC = 12;
 
@@ -68,6 +72,10 @@ function write(key: string, value: unknown) {
 		/* storage unavailable: the editor works without it */
 	}
 }
+
+/** A spec as one string, whatever the order of its keys. */
+const specKey = (s: Spec | undefined) =>
+	JSON.stringify(Object.entries(s ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 const norm = (v: string | null | undefined) => (v ? v : null);
 
@@ -98,6 +106,8 @@ interface Job {
 	version: number;
 	run: () => Promise<void>;
 	chain: Promise<void>;
+	/** An upload, add or removal already on its way: a flush waits for it and does not repeat it. */
+	once?: boolean;
 }
 
 /** Document fields of a step that mirror onto its OP. */
@@ -116,8 +126,8 @@ export class AuthorStore implements DocController {
 	busy = $state(false);
 	focusedOrder = $state<number | null>(null);
 	claimedOrder: number | null = null;
-	/** Server draft that differs from this editor's (someone else edited). */
-	stale = $state<DraftStep[] | null>(null);
+	/** The server's draft differs from this editor's (someone else edited). */
+	stale = $state(false);
 	savedAt = $state<number | null>(null);
 	summary = $state({ dirty: 0, saving: 0, error: 0 });
 	/** Sub-step count and OP count, for the host's page. */
@@ -137,6 +147,19 @@ export class AuthorStore implements DocController {
 	private pending = new Map<number, StepEdit>();
 	private inflight = new Map<number, StepEdit>();
 	private jobs = new Map<string, Job>();
+	/** Entries on screen that cannot be sent (a blank title, half a spec). Each counts as not saved. */
+	private held = new Map<string, { stepId: number; error: string }>();
+	/** Specs as typed, by step and field. Each lives while the stored spec (`base`) stays the same. */
+	private specs = $state<
+		Record<
+			string,
+			{ stepId: number; field: string; draft: SpecDraft; error: string | null; base: string }
+		>
+	>({});
+	/** The last upload, add, removal or sequence change that failed. `settle` reports it. */
+	private refused: { stepId: number; error: string } | null = null;
+	/** Counts edits made and saves ended: a draft read across a change of it is out of date. */
+	private rev = 0;
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
 	private smallDoc = true;
@@ -215,8 +238,19 @@ export class AuthorStore implements DocController {
 
 	async reload(initial = false) {
 		try {
-			this.reconcile(await this.fetchDraft());
-			this.stale = null;
+			for (;;) {
+				const at = this.rev;
+				const draft = await this.fetchDraft();
+				const saving = [...this.jobs.values()].some((j) => j.state === 'saving');
+				if (at === this.rev && !saving) {
+					this.reconcile(draft);
+					break;
+				}
+				// Read before an edit that is on screen: send that edit, then read again.
+				if (this.stopped) return;
+				await this.flushAll();
+			}
+			this.stale = false;
 			this.error = null;
 		} catch (e) {
 			if (initial) this.error = e instanceof Error ? e.message : 'Could not load the template';
@@ -227,6 +261,7 @@ export class AuthorStore implements DocController {
 	/** Apply the server's draft without disturbing fields the author has unsent edits in. */
 	private reconcile(draft: DraftStep[]) {
 		const dirty = (id: number, k: keyof StepEdit) =>
+			this.held.has(`${k}:${id}`) ||
 			(this.pending.get(id) && k in this.pending.get(id)!) ||
 			(this.inflight.get(id) && k in this.inflight.get(id)!);
 
@@ -236,6 +271,10 @@ export class AuthorStore implements DocController {
 				this.byId.delete(id);
 				this.opById.delete(id);
 				this.pending.delete(id);
+				for (const [key, h] of this.held) if (h.stepId === id) this.held.delete(key);
+				this.syncSpecs(id);
+				for (const j of [...this.jobs.values()]) if (j.stepId === id && !j.once) this.dropJob(j);
+				this.refreshSummary(id);
 			}
 		}
 		const numberOf = new Map(draft.map((d) => [d.id, d.number]));
@@ -297,23 +336,39 @@ export class AuthorStore implements DocController {
 				JSON.stringify(st.data_schema) !== JSON.stringify(d.dataSchema)
 			)
 				st.data_schema = d.dataSchema;
+			this.syncSpecs(d.id);
+			// A caption or a part with an edit that is not saved stays as typed. If the item is gone,
+			// the edit goes too.
+			for (const j of [...this.jobs.values()]) {
+				const [kind, , item] = j.key.split(':');
+				if (j.stepId !== d.id || (kind !== 'cap' && kind !== 'kit') || j.once) continue;
+				const list: { id: number }[] = kind === 'cap' ? d.images : d.kit;
+				if (!list.some((x) => x.id === Number(item))) this.dropJob(j);
+			}
 			const images = d.images.map((i) => ({
 				id: i.id,
 				attachment_id: i.attachmentId,
 				sha256: i.sha256,
-				caption: i.caption
+				caption: this.jobs.has(`cap:${d.id}:${i.id}`)
+					? (st.images.find((x) => x.id === i.id)?.caption ?? null)
+					: i.caption
 			}));
 			if (JSON.stringify(st.images) !== JSON.stringify(images)) st.images = images;
-			const kit = d.kit.map((k) => ({
-				id: k.id,
-				part_id: k.partId,
-				part_name: k.partName,
-				part_number: k.partNumber,
-				quantity_required: toNum(k.quantity),
-				usage_type: k.usage,
-				notes: k.notes,
-				into: k.into
-			}));
+			const kit = d.kit.map((k) => {
+				const typed = this.jobs.has(`kit:${d.id}:${k.id}`)
+					? st.step_kit.find((x) => x.id === k.id)
+					: undefined;
+				return {
+					id: k.id,
+					part_id: k.partId,
+					part_name: k.partName,
+					part_number: k.partNumber,
+					quantity_required: typed?.quantity_required ?? toNum(k.quantity),
+					usage_type: typed?.usage_type ?? k.usage,
+					notes: typed ? typed.notes : k.notes,
+					into: typed ? typed.into : k.into
+				};
+			});
 			if (JSON.stringify(st.step_kit) !== JSON.stringify(kit)) st.step_kit = kit;
 			if (!dirty(d.id, 'units') && JSON.stringify(st.units ?? []) !== JSON.stringify(d.units))
 				st.units = d.units.map((u) => ({ ...u }));
@@ -457,6 +512,7 @@ export class AuthorStore implements DocController {
 			else if (j.state === 'saving') s.saving++;
 			else if (j.state === 'error') s.error++;
 		}
+		s.error += this.held.size;
 		this.summary = s;
 		if (stepId !== undefined) {
 			let state: SaveState = 'idle';
@@ -469,7 +525,44 @@ export class AuthorStore implements DocController {
 					error = j.error;
 				}
 			}
+			for (const h of this.held.values()) {
+				if (h.stepId !== stepId) continue;
+				state = 'error';
+				error = h.error;
+			}
 			this.stepSave[stepId] = { state, error };
+		}
+	}
+
+	/** Mark an entry on screen that cannot be sent, so the step reads NOT SAVED. Null clears it. */
+	private hold(step: DocStep, key: string, error: string | null) {
+		const id = `${key}:${step.order}`;
+		if (error === null) {
+			if (!this.held.delete(id)) return;
+		} else this.held.set(id, { stepId: step.order, error });
+		this.refreshSummary(step.order);
+	}
+
+	typedSpec = (step: DocStep, field: string): SpecDraft | undefined =>
+		this.specs[`${step.order}:${field}`]?.draft;
+
+	typeSpec = (step: DocStep, field: string, draft: SpecDraft, error: string | null) => {
+		const base = specKey(step.data_schema?.fields?.find((f) => f.name === field)?.spec);
+		this.specs[`${step.order}:${field}`] = { stepId: step.order, field, draft, error, base };
+		this.syncSpecs(step.order);
+	};
+
+	/** Let go of a typed spec when its field is gone or has another spec, and mark the rest. */
+	private syncSpecs(stepId: number) {
+		const step = this.byId.get(stepId);
+		for (const [key, typed] of Object.entries(this.specs)) {
+			if (typed.stepId !== stepId) continue;
+			const f = step?.data_schema?.fields?.find((x) => x.name === typed.field);
+			const kept = f?.type === 'number' && specKey(f.spec) === typed.base;
+			if (!kept) delete this.specs[key];
+			if (!step) continue;
+			const why = f?.label ? `${f.label}: ${typed.error}` : typed.error;
+			this.hold(step, `spec:${typed.field}`, kept && typed.error ? why : null);
 		}
 	}
 
@@ -491,12 +584,34 @@ export class AuthorStore implements DocController {
 		}
 		job.run = run;
 		job.version++;
+		this.rev++;
 		job.state = 'dirty';
 		job.error = null;
 		clearTimeout(job.timer);
 		if (delay <= 0) this.runJob(job);
 		else job.timer = setTimeout(() => this.runJob(job), delay);
 		this.refreshSummary(stepId);
+	}
+
+	private dropJob(job: Job) {
+		clearTimeout(job.timer);
+		this.jobs.delete(job.key);
+		this.refreshSummary(job.stepId);
+	}
+
+	/** Remove an item whose own edit may still wait: that edit goes with it, or comes back if it stays. */
+	private async removeItem(key: string, remove: () => Promise<void>, resave: () => void) {
+		const job = this.jobs.get(key);
+		if (job) {
+			this.dropJob(job);
+			await job.chain;
+		}
+		try {
+			await remove();
+		} catch (e) {
+			if (job) resave();
+			throw e;
+		}
 	}
 
 	private runJob(job: Job): Promise<void> {
@@ -519,16 +634,12 @@ export class AuthorStore implements DocController {
 				job.error = e instanceof Error ? e.message : 'Save failed';
 				if (job.version !== started) job.state = 'dirty';
 			}
+			this.rev++;
 			this.refreshSummary(job.stepId);
-			if (job.state === 'saved')
-				this.stepSave[job.stepId] = { state: this.summaryFor(job.stepId), error: null };
+			if (job.state === 'saved' && this.stepSave[job.stepId]?.state === 'idle')
+				this.stepSave[job.stepId] = { state: 'saved', error: null };
 		});
 		return job.chain;
-	}
-
-	private summaryFor(stepId: number): SaveState {
-		for (const j of this.jobs.values()) if (j.stepId === stepId) return j.state;
-		return 'saved';
 	}
 
 	/** Tell the host the draft changed (it refreshes "unpublished changes"), debounced. */
@@ -538,9 +649,29 @@ export class AuthorStore implements DocController {
 	}
 
 	async flushAll() {
-		const running: Promise<void>[] = [];
-		for (const job of this.jobs.values()) running.push(this.runJob(job));
-		await Promise.all(running);
+		await this.flush([...this.jobs.values()]);
+	}
+
+	private async flush(jobs: Job[]) {
+		await Promise.all(jobs.map((job) => (job.once ? job.chain : this.runJob(job))));
+	}
+
+	/** Send everything unsent. Null when it is all saved, else what is not and why. */
+	async settle(): Promise<string | null> {
+		this.refused = null;
+		await this.flushAll();
+		// An edit made while that went out goes out too. Someone who never stops typing is told so.
+		const open = () =>
+			[...this.jobs.values()].filter((j) => j.state === 'dirty' || j.state === 'saving');
+		for (let round = 0; open().length && round < SETTLE_ROUNDS; round++) await this.flush(open());
+		const left =
+			[...this.held.values()][0] ??
+			[...this.jobs.values()].find((j) => j.state === 'error') ??
+			open()[0] ??
+			this.refused;
+		if (!left) return null;
+		const at = this.byId.get(left.stepId);
+		return `${at?.is_op ? 'OP' : 'Step'} ${at?.number ?? ''} is not saved: ${left.error ?? 'It still changes'}`;
 	}
 
 	async retry() {
@@ -594,8 +725,9 @@ export class AuthorStore implements DocController {
 			// Local only: the API refuses an empty title. Say so where the author is looking.
 			st.title = apply.title ?? '';
 			delete apply.title;
-			this.stepSave[st.order] = { state: 'error', error: 'A title is required' };
-		}
+			this.dropPending(st.order, 'title');
+			this.hold(st, 'title', 'A title is required');
+		} else if ('title' in apply) this.hold(st, 'title', null);
 		// Typing inside a callout debounces; add, remove and kind changes save at once.
 		const sameShape =
 			'callouts' in apply &&
@@ -625,6 +757,7 @@ export class AuthorStore implements DocController {
 			if ('role' in apply) op.role = apply.role ?? null;
 			if ('strict_sequence' in apply) op.strict_sequence = !!apply.strict_sequence;
 		}
+		if ('data_schema' in apply) this.syncSpecs(st.order);
 		const merged = { ...(this.pending.get(st.order) ?? {}), ...apply };
 		this.pending.set(st.order, merged);
 		const textual =
@@ -636,6 +769,17 @@ export class AuthorStore implements DocController {
 			this.saveStep(st.order)
 		);
 	};
+
+	/** Take a field out of the unsent edits. A save with nothing left to send ends at once. */
+	private dropPending(id: number, field: keyof StepEdit) {
+		const patch = this.pending.get(id);
+		if (!patch || !(field in patch)) return;
+		delete patch[field];
+		if (Object.keys(patch).length) return;
+		this.pending.delete(id);
+		const job = this.jobs.get(`step:${id}`);
+		if (job) void this.runJob(job);
+	}
 
 	private async saveStep(id: number) {
 		const patch = this.pending.get(id);
@@ -651,11 +795,16 @@ export class AuthorStore implements DocController {
 			this.inflight.delete(id);
 			const st = this.byId.get(id);
 			if (st && r.number) st.number = r.number;
-			if ('is_contingency' in patch) await this.reload();
+			// After this save: a reload waits for the saves under way.
+			if ('is_contingency' in patch) setTimeout(() => void this.reload());
 		} catch (e) {
 			this.inflight.delete(id);
-			// Keep what was typed: back into pending, under anything newer.
-			this.pending.set(id, { ...patch, ...(this.pending.get(id) ?? {}) });
+			// Keep what was typed: back into pending, under anything newer. A title cleared since then
+			// is held as blank, and the older text must not go out in its place.
+			const back = { ...patch, ...(this.pending.get(id) ?? {}) };
+			if (this.held.has(`title:${id}`)) delete back.title;
+			if (!Object.keys(back).length) return;
+			this.pending.set(id, back);
 			throw e;
 		}
 	}
@@ -668,6 +817,7 @@ export class AuthorStore implements DocController {
 		try {
 			await this.flushAll();
 			const out = await fn();
+			this.rev++;
 			await this.reload();
 			this.noteChanged();
 			return out;
@@ -732,18 +882,20 @@ export class AuthorStore implements DocController {
 		});
 		if (!ok) return;
 		const neighbour = this.neighbourOf(step);
-		this.pending.delete(step.order);
 		const job = this.jobs.get(`step:${step.order}`);
 		if (job) {
-			clearTimeout(job.timer);
-			this.jobs.delete(job.key);
-			this.refreshSummary(step.order);
+			this.dropJob(job);
+			await job.chain;
 		}
+		const unsent = this.pending.get(step.order);
+		this.pending.delete(step.order);
 		const done = await this.structure(async () => {
 			await opal.procedures.steps.remove({ id: this.procedureId, stepId: step.order });
 			return true;
 		});
 		if (done) this.focusedOrder = neighbour;
+		// Not deleted: what was typed in it comes back, under anything newer.
+		else if (unsent) this.edit(step, { ...unsent, ...this.pending.get(step.order) });
 	};
 
 	duplicate = async (step: DocStep) => {
@@ -854,18 +1006,19 @@ export class AuthorStore implements DocController {
 		const before = op.depends_on ?? [];
 		op.depends_on = onIds;
 		op.waiting_on_ops = onIds.map((id) => this.opById.get(id)?.number ?? '?');
-		try {
-			await opal.procedures.steps.setDependencies({
-				id: this.procedureId,
-				stepId: op.order,
-				dependsOn: onIds
-			});
-			this.noteChanged();
-		} catch (e) {
-			op.depends_on = before;
-			op.waiting_on_ops = before.map((id) => this.opById.get(id)?.number ?? '?');
-			toastError(e);
-		}
+		await this.track(op.order, 'deps', async () => {
+			try {
+				await opal.procedures.steps.setDependencies({
+					id: this.procedureId,
+					stepId: op.order,
+					dependsOn: onIds
+				});
+			} catch (e) {
+				op.depends_on = before;
+				op.waiting_on_ops = before.map((id) => this.opById.get(id)?.number ?? '?');
+				throw e;
+			}
+		});
 	};
 
 	// ---------- images ----------
@@ -883,20 +1036,28 @@ export class AuthorStore implements DocController {
 			error: null,
 			version: 0,
 			run,
-			chain: Promise.resolve()
+			chain: Promise.resolve(),
+			once: true
 		};
 		this.jobs.set(job.key, job);
+		this.rev++;
 		this.refreshSummary(stepId);
-		try {
-			await run();
-			this.savedAt = Date.now();
-			this.noteChanged();
-		} catch (e) {
-			toastError(e);
-		} finally {
-			this.jobs.delete(job.key);
-			this.refreshSummary(stepId);
-		}
+		// Whoever waits for the chain finds the job gone when it ends.
+		job.chain = (async () => {
+			try {
+				await run();
+				this.savedAt = Date.now();
+				this.noteChanged();
+			} catch (e) {
+				this.refused = { stepId, error: e instanceof Error ? e.message : 'Save failed' };
+				toastError(e);
+			} finally {
+				this.rev++;
+				this.jobs.delete(job.key);
+				this.refreshSummary(stepId);
+			}
+		})();
+		await job.chain;
 	}
 
 	addImages = async (step: DocStep, files: File[]) => {
@@ -919,7 +1080,7 @@ export class AuthorStore implements DocController {
 		const img = step.images.find((i) => i.id === imageId);
 		if (!img) return;
 		img.caption = caption;
-		this.schedule(`cap:${imageId}`, step.order, TEXT_DELAY, async () => {
+		this.schedule(`cap:${step.order}:${imageId}`, step.order, TEXT_DELAY, async () => {
 			await opal.procedures.steps.images.update({
 				id: this.procedureId,
 				stepId: step.order,
@@ -931,11 +1092,18 @@ export class AuthorStore implements DocController {
 
 	removeImage = async (step: DocStep, imageId: number) => {
 		await this.track(step.order, 'imgdel', async () => {
-			await opal.procedures.steps.images.remove({
-				id: this.procedureId,
-				stepId: step.order,
-				imageId
-			});
+			await this.removeItem(
+				`cap:${step.order}:${imageId}`,
+				async () => {
+					await opal.procedures.steps.images.remove({
+						id: this.procedureId,
+						stepId: step.order,
+						imageId
+					});
+				},
+				() =>
+					this.setCaption(step, imageId, step.images.find((i) => i.id === imageId)?.caption ?? '')
+			);
 			step.images = step.images.filter((i) => i.id !== imageId);
 		});
 	};
@@ -1014,6 +1182,9 @@ export class AuthorStore implements DocController {
 		// Tooling is returned, so it installs nothing.
 		if (line.usage_type === 'tooling') line.into = null;
 		this.schedule(`kit:${step.order}:${kitId}`, step.order, TEXT_DELAY, async () => {
+			// By id: a reload can have replaced the list since the edit.
+			const line = step.step_kit.find((k) => k.id === kitId);
+			if (!line) return;
 			if (!(line.quantity_required > 0)) throw new Error('Quantity must be above zero');
 			await opal.procedures.steps.kit.update({
 				id: this.procedureId,
@@ -1031,35 +1202,46 @@ export class AuthorStore implements DocController {
 		const line = step.step_kit.find((k) => k.id === kitId);
 		if (!line) return;
 		await this.track(step.order, 'kitdel', async () => {
-			await opal.procedures.steps.kit.remove({
-				id: this.procedureId,
-				stepId: step.order,
-				kitId
-			});
+			await this.removeItem(
+				`kit:${step.order}:${kitId}`,
+				async () => {
+					await opal.procedures.steps.kit.remove({
+						id: this.procedureId,
+						stepId: step.order,
+						kitId
+					});
+				},
+				() => this.editKit(step, kitId, {})
+			);
 			step.step_kit = step.step_kit.filter((k) => k.id !== kitId);
 		});
 	};
 
-	uploadInline = async (file: File): Promise<string> => {
-		const fd = new FormData();
-		fd.append('file', file);
-		fd.append('ownerType', 'procedure');
-		fd.append('ownerId', String(this.procedureId));
-		fd.append('kind', 'inline');
-		const r = await api.post<{ id: number }>('/attachments', fd);
-		const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]]/g, '');
-		return `![${alt}](/api/attachments/${r.id}/download)`;
-	};
+	uploadInline = (step: DocStep, file: File, insert: (markdown: string) => boolean) =>
+		this.track(step.order, 'inline', async () => {
+			const fd = new FormData();
+			fd.append('file', file);
+			fd.append('ownerType', 'procedure');
+			fd.append('ownerId', String(this.procedureId));
+			fd.append('kind', 'inline');
+			const r = await api.post<{ id: number }>('/attachments', fd);
+			const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]]/g, '');
+			const markdown = `![${alt}](/api/attachments/${r.id}/download)`;
+			if (insert(markdown + '\n')) return;
+			const text = step.instructions?.trimEnd();
+			this.edit(step, { instructions: text ? `${text}\n\n${markdown}` : markdown });
+		});
 
 	// ---------- other editors ----------
 
 	private async poll() {
 		if (this.stopped || this.busy || this.stale) return;
-		if (this.jobs.size || this.pending.size || this.inflight.size) return;
+		if (this.jobs.size || this.pending.size || this.inflight.size || this.held.size) return;
 		try {
+			const at = this.rev;
 			const server = await this.fetchDraft();
-			if (this.jobs.size || this.busy) return;
-			if (this.fingerprint(server) !== this.localFingerprint(server)) this.stale = server;
+			if (at !== this.rev || this.jobs.size || this.held.size || this.busy) return;
+			if (this.fingerprint(server) !== this.localFingerprint(server)) this.stale = true;
 		} catch {
 			/* transient: the next tick retries */
 		}
@@ -1082,7 +1264,9 @@ export class AuthorStore implements DocController {
 			fields.length ? JSON.stringify(d.dataSchema) : null,
 			[...d.dependsOn].sort(),
 			d.images.map((i) => [i.id, norm(i.caption)]),
-			d.kit.map((k) => [k.id, toNum(k.quantity), k.usage, norm(k.notes)])
+			d.kit.map((k) => [k.id, toNum(k.quantity), k.usage, norm(k.notes), norm(k.into)]),
+			d.performer?.name ?? null,
+			d.units.map((u) => [u.key, u.label, u.partId, u.required])
 		];
 	}
 
@@ -1115,16 +1299,24 @@ export class AuthorStore implements DocController {
 				fields.length ? JSON.stringify(st.data_schema) : null,
 				[...(op?.depends_on ?? [])].sort(),
 				st.images.map((i) => [i.id, norm(i.caption)]),
-				st.step_kit.map((k) => [k.id, k.quantity_required, k.usage_type, norm(k.notes)])
+				st.step_kit.map((k) => [
+					k.id,
+					k.quantity_required,
+					k.usage_type,
+					norm(k.notes),
+					norm(k.into)
+				]),
+				st.performer?.name ?? null,
+				(st.units ?? []).map((u) => [u.key, u.label.trim(), u.partId, u.required])
 			]);
 		}
 		return JSON.stringify(local);
 	}
 
-	/** Take the other editor's version (nothing local is unsent when this is offered). */
+	/** Take the draft as the server holds it now: the author may have edited since the banner came up. */
 	async refreshFromServer() {
-		if (this.stale) this.reconcile(this.stale);
-		this.stale = null;
+		await this.flushAll();
+		await this.reload();
 		this.onchange();
 	}
 

@@ -2,6 +2,66 @@
 
 All notable user-visible changes to OPAL. Dates are release dates.
 
+## 2.0.1 — 2026-12-27
+
+Fixes, faster pages, and a larger layout on 4K and 5K screens. Each fix is its own commit, with the full reason in its message.
+
+### Upgrading
+- **OPAL starts on macOS 27.** A new install failed there on its first start.
+- **Install commands name the `release` branch.**
+- **A procedure with tooling in its procedure kit reads DRAFT DIFFERS** until you publish it again. A version did not keep the use and the notes of a kit line, and now it does.
+- **A work order that stayed open with every step done** completes at the next change on it.
+- **An older OPAL refuses a database that a newer one changed**, and names the copy from before the change.
+
+### Changed
+- **Pages open faster.** The client keeps what it has read until a change on the server touches it, and loads a page when the pointer moves to its link. Long work order lists take fewer queries.
+- **Text and controls grow with the window above 1920 × 1080**, so a 4K or 5K screen at low scaling is readable. Print does not change.
+- **A write no longer waits for the disk to confirm it.** A crash of OPAL loses nothing. A power cut can lose the last writes, but does not damage the database.
+
+### Security
+- **A queued write runs with the rights its caller has at that moment.** A write that waited while a session ended, a token was revoked or an admin role was removed ran with the old rights.
+- **The server checks the caller before it reads a request body**, and an open event stream ends when its session or token ends.
+- **A plugin stays on its own paths**, has one process and one live token, and loses its stored data when it is removed. On older systemd it now starts in its confinement.
+- **A factory reset stops the plugins and erases their files.** It also gives the system roles and their gates again.
+- **Text that takes too long to parse shows as it was typed**, so one record cannot hold up a page.
+- **Only a person** deactivates an account, adds a line to a placed order, or removes a waiver on baselined text.
+
+### Fixed: work orders and redlines
+- **An open redline stops its OP and each of its sign-offs.** An OP also completes when its own hold ends, and a started contingency OP finishes before the work order does.
+- **A draft redline gates nothing and takes nothing**: no unit, no component removal, no issue. Deleting one lets a finished work order complete.
+- **A void issue does not explain an out-of-spec value.**
+- **Parts are drawn once.** CONSUME PARTS draws the procedure kit, steps draw their own parts, and the plan counts a unit that went back on the shelf as not used. A finished step can still take a part it missed.
+- **The kit check and the cut preview** count step parts, redline parts and shared stock, and count one tool for all steps that use it.
+- **Only a press on the checkbox completes a checklist step** (#100). A tap beside it completed the step on a touch screen, and an open step showed a check mark before it was done.
+- **A double click completes one step.** An open page shows each change another person makes, and text typed while a note saves stays in the box.
+- **EDIT on a work order saves the year as typed**, and number fields keep the text as typed.
+
+### Fixed: template editor
+- **PUBLISH freezes the draft that is on screen.** It sends unsaved edits first, and refuses when one cannot be saved. Links ask before unsaved edits are lost.
+- **An OP holds data fields or steps, not both.** Its values could not be recorded. Work orders cut from such a version now show the fields at the sign-off.
+- **A clone keeps the pictures in its text**, and RESTORE TO DRAFT works when another procedure has a step id.
+- **A draft that an issue or a dataset names cannot be deleted.**
+
+### Fixed: stock, parts and purchasing
+- **One serial names one unit of its part**, and each serialized output of a build gets its own record. A serialized unit moves whole.
+- **A move keeps expiry, calibration and test results** with the stock.
+- **A retired part number is never issued again.** A part has one preferred supplier.
+- **Low stock by part lists parts that were never received.** The overview counts each due record once and uses the local date.
+- **A parts import preview matches the import**: inch marks, duplicate columns and the row limit included.
+- **A purchase order on hold takes no charge**, and a cancelled one does not show its lines as received.
+
+### Fixed: issues, risks and requirements
+- **Each issue state takes only the edits RECORDS.md lists.** Containment stands once an issue is in review or done.
+- **A signed rationale stays as it is**, and a risk's History shows every corrected field.
+- **A closed risk stays in the register** and is reopened before it is accepted.
+- **Only a baselined requirement takes a verification.** A TBR is overdue from the day after its due date.
+
+### Fixed: everywhere
+- **The search box and open forms keep what you type** when the page refreshes, and a second submit does not make a second record.
+- **MΩ is not mΩ.** Unit search keeps the case of the SI prefix.
+- **An exported dataset CSV imports back to its own fields.** Once a dataset has a point, the name, type and unit of its fields stay.
+- **A backup finishes when a plugin file cannot be read.**
+
 ## 2.0.0 — 2026-11-26
 
 Everything since 2.0.0-beta.2. Betas 3 and 4 were cut from this list along the way.

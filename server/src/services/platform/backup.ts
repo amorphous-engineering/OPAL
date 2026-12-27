@@ -161,6 +161,7 @@ function copyPrivate(from: string, to: string): string {
 }
 
 const isMissing = (e: unknown) => (e as { code?: string }).code === 'ENOENT';
+const isDenied = (e: unknown) => ['EACCES', 'EPERM'].includes((e as { code?: string }).code ?? '');
 
 /** A virus scanner or indexer on Windows can hold a new file or folder for a moment. */
 function renameRetrying(from: string, to: string): void {
@@ -221,8 +222,8 @@ function snapshotInto(source: string, dest: string): void {
 	}
 }
 
-/** Files under `root`, by path relative to it. A plugin may delete one at any moment. Links are reported, not followed. */
-function walk(root: string, links: string[]): string[] {
+/** Files under `root`, by path relative to it. A plugin may delete one at any moment. Links are reported, not followed, and so is a folder this process may not read. */
+function walk(root: string, links: string[], unreadable: string[]): string[] {
 	const out: string[] = [];
 	const visit = (dir: string) => {
 		let entries;
@@ -230,7 +231,9 @@ function walk(root: string, links: string[]): string[] {
 			entries = readdirSync(dir, { withFileTypes: true });
 		} catch (e) {
 			if (isMissing(e)) return;
-			throw e;
+			if (!isDenied(e)) throw e;
+			unreadable.push(dir);
+			return;
 		}
 		for (const e of entries) {
 			const path = join(dir, e.name);
@@ -366,11 +369,12 @@ function fill(
 	let pluginFiles = 0;
 	const links: string[] = [];
 	const unportable: string[] = [];
+	const unreadable: string[] = [];
 	for (const [root, prefix] of [
 		[pluginsRoot(), 'plugins'],
 		[pluginDataRoot(), 'plugin-data']
 	] as const) {
-		for (const path of walk(root, links)) {
+		for (const path of walk(root, links, unreadable)) {
 			const rel = `${prefix}/${toManifestPath(relative(root, path))}`;
 			// Restore refuses such a path, and one bad name must not cost the whole backup.
 			if (!isSafePath(rel)) {
@@ -381,12 +385,15 @@ function fill(
 				copy(path, rel);
 				pluginFiles++;
 			} catch (e) {
-				if (!isMissing(e)) throw e;
+				// A plugin sets the modes of its own files, and the records must be saved whatever it does.
+				if (isDenied(e)) unreadable.push(path);
+				else if (!isMissing(e)) throw e;
 			}
 		}
 	}
 	if (links.length) warnings.push(`Symbolic links are not backed up: ${list(links)}`);
 	if (unportable.length) warnings.push(`File names with a colon or backslash are not backed up: ${list(unportable)}`);
+	if (unreadable.length) warnings.push(`OPAL may not read these plugin files or folders, so they are not backed up: ${list(unreadable)}`);
 
 	files[DB_FILE] = hashFile(copyDb, true);
 	const copied = new Database(copyDb, { readonly: true });

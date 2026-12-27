@@ -112,6 +112,11 @@
 				{:else if col.key === 'partName'}
 					{row.partName}
 					{#if row.partState === 'draft'}<State value="draft" class="ml-2" />{/if}
+					{#if 'usage' in row && row.usage === 'tooling'}<State
+							value="tooling"
+							tone="info"
+							class="ml-2"
+						/>{/if}
 				{:else if col.key === 'partExternalPn'}
 					{#if row.partExternalPn}{row.partExternalPn}{:else}<span class="text-muted-foreground"
 							>—</span

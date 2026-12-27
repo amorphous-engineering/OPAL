@@ -316,7 +316,8 @@ function displayName(claims: Record<string, unknown>, email: string | null, subj
 
 /**
  * Map verified claims to an OPAL user, provisioning when allowed. Order: the (issuer, subject)
- * link; an existing account with the same verified email and no link yet; auto-provision.
+ * link; an existing account with the same verified email and no link yet; auto-provision, unless
+ * a linked account holds the email.
  * Throws OidcError when the identity may not sign in. Runs inside the caller's transaction.
  */
 export function resolveIdentity(ctx: Ctx, s: OidcSettings, claims: Record<string, unknown>): UserRow {
@@ -359,6 +360,11 @@ export function resolveIdentity(ctx: Ctx, s: OidcSettings, claims: Record<string
 				);
 			}
 			u = update(ctx, user, candidate.id, { oidcIssuer: s.oidcIssuer, oidcSubject: subject });
+		} else if (ctx.db.select({ id: user.id }).from(user).where(eq(sql`lower(${user.email})`, email)).get()) {
+			// Linked already: the issuer changed, or the provider made this person anew. An email moves no link.
+			throw new OidcError(
+				`The OPAL account that uses ${email} is linked to another single sign-on identity. Sign in another way, or ask an administrator.`
+			);
 		}
 	}
 

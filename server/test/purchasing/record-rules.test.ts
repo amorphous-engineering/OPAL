@@ -143,6 +143,17 @@ describe('a placed order is pen', () => {
 		await setStatus(s, po.id, 'ordered');
 		expect((await s.call('POST', `${base}/amend`, { qtyOrdered: '5', reason: 'r' })).status).toBe(200);
 	});
+
+	test('a held order takes no charge until it resumes', async () => {
+		const s = await setup();
+		const po = await orderedPo(s, makePart(s.db).id, '4');
+		await setStatus(s, po.id, 'on_hold');
+		const charge = () => s.call('POST', `/purchases/${po.id}/expenses`, { kind: 'shipping', amount: '5' });
+		const refused = await charge();
+		expect([refused.status, refused.body.error]).toEqual([409, 'wrong_state']);
+		await setStatus(s, po.id, 'ordered');
+		expect((await charge()).status).toBe(200);
+	});
 });
 
 describe('amending a line', () => {
@@ -467,6 +478,20 @@ describe('agents prepare, people commit', () => {
 		t.person();
 		expect((await get(t.s, po.id)).status).toBe('partial');
 		expect((await get(t.s, draft.id)).status).toBe('draft');
+	});
+
+	test('an API token can add a line to a draft but not to a placed order', async () => {
+		const t = await asToken();
+		const p = makePart(t.s.db);
+		const placed = await orderedPo(t.s, p.id, '4');
+		const draft = await mkPo(t.s);
+		const add = (id: number) => t.call('POST', `/purchases/${id}/lines`, { partId: p.id, qtyOrdered: '5', unitCost: '1' });
+		t.token();
+		expect((await add(draft.id)).status).toBe(200);
+		expect((await add(placed.id)).status).toBe(403);
+		t.person();
+		expect((await get(t.s, placed.id)).lines).toHaveLength(1);
+		expect((await add(placed.id)).status).toBe(200);
 	});
 
 	test('an API token can draft, copy, discard and receive', async () => {

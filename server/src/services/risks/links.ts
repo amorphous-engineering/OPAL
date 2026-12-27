@@ -12,7 +12,7 @@ import { issue, issueLink, risk, riskReference } from '../../db/schema/index.ts'
 import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { create as createIssue } from '../issues/service.ts';
 import { numbersFor } from '../org/project.ts';
-import { keepsItsLines, requireAddable, requireRemovable } from './line-rules.ts';
+import { keepsItsLines, requireAddable, requireIssueLines, requireRemovable } from './line-rules.ts';
 import { load, one } from './service.ts';
 
 function loadIssue(ctx: Ctx, id: number) {
@@ -21,17 +21,10 @@ function loadIssue(ctx: Ctx, id: number) {
 	return row;
 }
 
-/** The link shows on the issue too, and a void issue takes only comments. */
-function requireNotVoid(target: { issueNumber: string; status: string }) {
-	if (target.status === 'void') {
-		throw conflict('issue_state', `${target.issueNumber} is void, so its links stay as they are`);
-	}
-}
-
 export function linkIssue(ctx: Ctx, riskId: number, issueId: number, role: RiskIssueRole): Risk {
 	requireAddable(load(ctx, riskId));
 	const target = loadIssue(ctx, issueId);
-	requireNotVoid(target);
+	requireIssueLines(target);
 	const dup = ctx.db
 		.select({ id: issueLink.id })
 		.from(issueLink)
@@ -52,10 +45,12 @@ export function spawnIssue(
 	requireAddable(r);
 	if (input.role === 'realized' && r.realizedIssueId !== null) {
 		const existing = loadIssue(ctx, r.realizedIssueId);
-		throw conflict(
-			'already_realized',
-			`already realized as ${existing.issueNumber}: spawning again would orphan it`
-		);
+		// A void issue was raised by mistake, so nothing is orphaned when the pointer leaves it.
+		if (existing.status !== 'void')
+			throw conflict(
+				'already_realized',
+				`already realized as ${existing.issueNumber}: spawning again would orphan it`
+			);
 	}
 	const created = createIssue(ctx, {
 		projectId: r.projectId, // added by projects
@@ -82,7 +77,7 @@ export function unlinkIssue(ctx: Ctx, riskId: number, issueId: number): Risk {
 		.where(and(eq(issueLink.riskId, riskId), eq(issueLink.issueId, issueId)))
 		.get();
 	if (!link) throw notFound('Link');
-	requireNotVoid(loadIssue(ctx, issueId));
+	requireIssueLines(loadIssue(ctx, issueId));
 	remove(ctx, issueLink, link.id);
 	return one(ctx, riskId);
 }

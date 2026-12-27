@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -14,7 +14,7 @@ import { errorResponse, mountOps, serialized } from '../../src/registry.ts';
 import { isCompatible } from '../../src/services/plugins/install.ts';
 import { MAX_DOWNLOAD_BYTES, parseSource, setGithubFetch } from '../../src/services/plugins/github.ts';
 import { saveSettings } from '../../src/services/plugins/settings.ts';
-import { pluginDir, pluginsRoot, settingValues, toDetail } from '../../src/services/plugins/store.ts';
+import { pluginDataDir, pluginDir, pluginsRoot, settingValues, toDetail } from '../../src/services/plugins/store.ts';
 import { insert } from '../../src/write.ts';
 import { openTestDb } from '../helpers/db.ts';
 
@@ -218,6 +218,22 @@ describe('plugins.preview', () => {
 		const res = await call('POST', '/plugins/preview', { source: 'owner/repo' });
 		expect(res.status).toBe(422);
 		expect(Object.keys(((await res.json()) as any).fields).length).toBeGreaterThan(0);
+	});
+
+	test('a manifest path that leaves the plugin is refused, in a panel, an action or optionsFrom', async () => {
+		const using = (path: string) => ({
+			panels: [{ slot: 'issue.side', title: 'P', path }],
+			actions: [{ label: 'A', path }],
+			settings: [{ key: 'board', label: 'Board', type: 'select', optionsFrom: path }]
+		});
+		for (const path of ['/../x', '/a/../../x', '/./x', '/%2e%2E/x', '/.%2e/x', '/..', '/..\\x', '/a\\b', '/..\u0001']) {
+			serve({ HEAD: SHA1 }, { HEAD: repoTarball(goodFiles(using(path))) });
+			const res = await call('POST', '/plugins/preview', { source: 'owner/repo' });
+			expect([path, res.status]).toEqual([path, 422]);
+			expect(Object.keys(((await res.json()) as any).fields).sort()).toEqual(['actions.0.path', 'panels.0.path', 'settings.0.optionsFrom']);
+		}
+		serve({ HEAD: SHA1 }, { HEAD: repoTarball(goodFiles(using('/a..b/.well-known/x.json'))) });
+		expect((await call('POST', '/plugins/preview', { source: 'owner/repo' })).status).toBe(200);
 	});
 
 	test('a repository without a manifest is refused', async () => {
@@ -584,6 +600,45 @@ describe('plugins.remove', () => {
 		expect(db.select().from(apiToken).get()!.revokedAt).not.toBeNull();
 		expect(db.select().from(user).where(eq(user.id, row.userId)).get()!.isActive).toBe(false);
 		expect(existsSync(join(pluginsRoot(), 'demo'))).toBe(false);
+	});
+
+	test('what a plugin stored survives an update and goes with its removal', async () => {
+		await installSha(SHA1, 'HEAD', goodFiles());
+		const file = join(pluginDataDir('demo'), 'cache', 'state.json');
+		mkdirSync(join(file, '..'), { recursive: true });
+		writeFileSync(file, 'kept');
+		await installSha(SHA2, 'HEAD', goodFiles({ version: '0.2.0' }));
+		await installSha(SHA3, 'HEAD', goodFiles({ version: '0.3.0' }));
+		expect(readFileSync(file, 'utf8')).toBe('kept');
+		expect((await call('DELETE', '/plugins/demo')).status).toBe(200);
+		expect(existsSync(pluginDataDir('demo'))).toBe(false);
+	});
+
+	test('a newly installed plugin starts without data an earlier plugin with its id left behind', async () => {
+		mkdirSync(pluginDataDir('demo'), { recursive: true });
+		writeFileSync(join(pluginDataDir('demo'), 'state.json'), 'not yours');
+		await installSha(SHA1, 'HEAD', goodFiles());
+		expect(existsSync(pluginDataDir('demo'))).toBe(false);
+	});
+
+	// Root deletes it whatever the mode says.
+	test.if(process.getuid?.() !== 0)('a plugin is not installed over earlier data that cannot be deleted, and the refusal names the folder', async () => {
+		const data = pluginDataDir('demo');
+		const locked = join(data, 'locked');
+		mkdirSync(locked, { recursive: true });
+		writeFileSync(join(locked, 'state.json'), 'not yours');
+		chmodSync(locked, 0o500);
+		try {
+			const res = await installSha(SHA1, 'HEAD', goodFiles());
+			expect(res.status).toBe(409);
+			const body = (await res.json()) as any;
+			expect(body.error).toBe('plugin_data_left');
+			expect(body.message).toContain(data);
+			expect(db.select().from(plugin).all()).toHaveLength(0);
+		} finally {
+			chmodSync(locked, 0o700);
+		}
+		expect((await installSha(SHA1, 'HEAD', goodFiles())).status).toBe(200);
 	});
 
 	test('remove of an unknown plugin answers 404', async () => {

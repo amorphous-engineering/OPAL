@@ -41,7 +41,8 @@
 			></span>
 		</div>
 		{#each contingency as op (op.order)}
-			<OpCard {op} />
+			{@render before?.(op)}
+			{#if !hide?.(op)}<OpCard {op} />{/if}
 		{/each}
 	{/if}
 	{#if !ops.length && !contingency.length && !au}

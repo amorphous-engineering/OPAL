@@ -1,5 +1,6 @@
 /** Signed-in identity and the instance's sign-in configuration. */
 import { ApiError, opal } from '#lib/api.js';
+import { clearReadCache } from '#lib/cache.js';
 import type { AuthUser } from '@opal/shared';
 
 export interface CurrentUser {
@@ -62,6 +63,7 @@ class Session {
 	}
 
 	set(user: CurrentUser | null) {
+		if (this.user?.id !== user?.id) clearReadCache();
 		this.user = user;
 		this.loaded = true;
 	}
@@ -82,6 +84,7 @@ class Session {
 	async logout() {
 		await opal.auth.logout({});
 		this.user = null;
+		clearReadCache();
 	}
 }
 

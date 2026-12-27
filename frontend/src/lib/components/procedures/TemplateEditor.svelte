@@ -11,7 +11,13 @@
 	import { ProcedureDocument } from '#lib/components/procedure-doc/index.js';
 	import { AuthorStore } from '#lib/authoring/store.svelte.js';
 	import { PreviewController } from '#lib/authoring/preview.svelte.js';
-	import { ErrorBanner, TabStrip, Timestamp } from '#lib/components/opal/index.js';
+	import {
+		ErrorBanner,
+		TabStrip,
+		Timestamp,
+		confirm,
+		isEditing
+	} from '#lib/components/opal/index.js';
 	import TemplateGraph from './TemplateGraph.svelte';
 	import TemplateDetails from './TemplateDetails.svelte';
 	import TemplateNav from './TemplateNav.svelte';
@@ -47,13 +53,43 @@
 	});
 
 	// Leaving edit mode (DONE, or any link) sends the last keystrokes first, so what the reader
-	// shows next is the draft as it was left.
+	// shows next is the draft as it was left. What cannot be saved is lost, so the author decides.
+	let leaving: 'no' | 'asking' | 'yes' = 'no';
 	beforeNavigate((nav) => {
-		if (!nav.to || !(store.summary.dirty || store.summary.saving)) return;
-		nav.cancel();
+		if (!nav.to || leaving === 'yes') return;
+		const { dirty, saving, error } = store.summary;
+		if (!(dirty || saving || error)) return;
 		const to = nav.to.url;
-		void store.flushAll().then(() => goto(to));
+		// The editor's own tabs keep the editor.
+		if (to.pathname === page.url.pathname && isEditing(to)) return;
+		nav.cancel();
+		// A save that finds the session ended also navigates: one question at a time.
+		if (leaving === 'no') void leave(to);
 	});
+
+	async function leave(to: URL) {
+		leaving = 'asking';
+		const left = await store.settle();
+		const go =
+			left === null ||
+			(await confirm({
+				title: 'Leave with edits that are not saved?',
+				body: `${left}. Edits that are not saved are lost.`,
+				action: 'LEAVE',
+				destructive: true
+			}));
+		leaving = go ? 'yes' : 'no';
+		if (go) await goto(to);
+		leaving = 'no';
+	}
+
+	/** Send everything unsent. Null when it is all saved, else what is not and why. */
+	export const settle = () => store.settle();
+
+	/** The template is gone: what was not saved has nowhere to go. */
+	export function abandon() {
+		leaving = 'yes';
+	}
 
 	// Report the size of the template to the page once it is known and when it changes.
 	$effect(() => {

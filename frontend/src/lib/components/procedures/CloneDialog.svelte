@@ -29,6 +29,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		busy = true;
 		try {
 			const clone = await opal.procedures.clone({

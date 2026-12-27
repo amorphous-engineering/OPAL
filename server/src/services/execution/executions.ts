@@ -12,15 +12,15 @@ import {
 	now,
 	parseQty
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 import { personRefs } from '../org/people.ts';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
+	adhocStep,
 	designatorSequence,
 	execution,
 	executionClosure,
-	executionOutput,
 	executionParticipant,
 	issue,
 	part,
@@ -31,17 +31,20 @@ import {
 	stockMove
 } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
-import { nextDesignator, nextSerial } from '../designators.ts';
-import { createStockRecord, onHandByPart } from '../inventory/index.ts';
+import { nextDesignator } from '../designators.ts';
+import { MAX_SERIAL_UNITS_PER_RECEIVE, onHandByPart } from '../inventory/index.ts';
 import { blockingSql } from '../issues/state.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 import { publish } from '../platform/index.ts';
+import { textMatch } from '../platform/search.ts';
 import { procedureRow } from '../procedures/draft.ts';
+import { outputRecords } from '../procedures/kit.ts';
 import { versionForExecution } from '../procedures/versions.ts';
 import { holdState } from './holds.ts';
+import { reserveOutput } from './material.ts';
 import { claimsFor } from './presence.ts';
-import { type ExecutionRow, type Model, executionRow, isActive, loadModel, progress } from './model.ts';
+import { ACTIVE, type ExecutionRow, type Model, executionRow, isActive, isTerminal, loadModel, progress } from './model.ts';
 import { stepStates, userNames } from './present.ts';
 
 const iso = (v: string | null | undefined) => (v ? new Date(v).toISOString() : null);
@@ -68,6 +71,7 @@ const lastActionSql = sql<string>`COALESCE(NULLIF(MAX(
 
 function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 	if (!rows.length) return [];
+	const execIds = rows.map((r) => r.id);
 	const projects = projectRefs(db, rows.map((r) => r.projectId));
 	const procs = new Map(
 		db
@@ -77,28 +81,163 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			.all()
 			.map((p) => [p.id, p])
 	);
-	const versions = new Map(
-		db
-			.select({ id: procedureVersion.id, n: procedureVersion.versionNumber })
-			.from(procedureVersion)
-			.where(inArray(procedureVersion.id, [...new Set(rows.map((r) => r.versionId))]))
-			.all()
-			.map((v) => [v.id, v.n])
+	const versionRows = db
+		.select({ id: procedureVersion.id, n: procedureVersion.versionNumber, content: procedureVersion.content })
+		.from(procedureVersion)
+		.where(inArray(procedureVersion.id, [...new Set(rows.map((r) => r.versionId))]))
+		.all();
+	// Precompute per-version snapshot step metadata once across all executions sharing a version.
+	const versionMeta = new Map(
+		versionRows.map((v) => {
+			const steps = v.content.steps;
+			const hasChildren = new Set(steps.map((s) => s.parentId).filter((x): x is number => x !== null));
+			const byStepId = new Map(steps.map((s) => [s.id, s]));
+			return [v.id, { n: v.n, hasChildren, byStepId }];
+		})
 	);
 	const names = userNames(db, rows.map((r) => r.createdById));
 	const lastActions = new Map(
 		db
 			.select({ id: execution.id, at: lastActionSql })
 			.from(execution)
-			.where(inArray(execution.id, rows.map((r) => r.id)))
+			.where(inArray(execution.id, execIds))
 			.all()
 			.map((r) => [r.id, r.at])
 	);
+
+	// Bulk-load step executions and adhoc steps for all rows on this page.
+	const stepsByExec = new Map<number, (typeof stepExecution.$inferSelect)[]>();
+	for (const s of db.select().from(stepExecution).where(inArray(stepExecution.executionId, execIds)).all()) {
+		let arr = stepsByExec.get(s.executionId);
+		if (!arr) stepsByExec.set(s.executionId, (arr = []));
+		arr.push(s);
+	}
+	const adhocsByExec = new Map<number, (typeof adhocStep.$inferSelect)[]>();
+	for (const a of db.select().from(adhocStep).where(inArray(adhocStep.executionId, execIds)).all()) {
+		let arr = adhocsByExec.get(a.executionId);
+		if (!arr) adhocsByExec.set(a.executionId, (arr = []));
+		arr.push(a);
+	}
+
+	const activeIds = rows.filter(isActive).map((r) => r.id);
+	const holdsByExec = new Map<number, string[]>();
+	const claimsByExec = new Map<number, (typeof executionParticipant.$inferSelect)[]>();
+	if (activeIds.length) {
+		for (const h of db
+			.select({ executionId: issue.executionId, issueNumber: issue.issueNumber })
+			.from(issue)
+			.where(and(inArray(issue.executionId, activeIds), blockingSql))
+			.orderBy(asc(issue.id))
+			.all()) {
+			if (h.executionId === null) continue;
+			let arr = holdsByExec.get(h.executionId);
+			if (!arr) holdsByExec.set(h.executionId, (arr = []));
+			arr.push(h.issueNumber);
+		}
+		for (const p of db
+			.select()
+			.from(executionParticipant)
+			.where(and(inArray(executionParticipant.executionId, activeIds), isNotNull(executionParticipant.focusStepId)))
+			.all()) {
+			let arr = claimsByExec.get(p.executionId);
+			if (!arr) claimsByExec.set(p.executionId, (arr = []));
+			arr.push(p);
+		}
+	}
+
+	const claimantIds: number[] = [];
+	for (const list of claimsByExec.values()) for (const p of list) claimantIds.push(p.userId);
+	const claimNames = claimantIds.length ? personRefs(db, claimantIds) : new Map();
+
 	return rows.map((e) => {
-		const m = loadModel(db, e.id);
-		const prog = progress(m);
-		const held = isActive(e) ? holdState(db, m).all.map((i) => i.issueNumber) : [];
-		const claimNames = personRefs(db, claimsFor(db, m).map((c) => c.userId));
+		const vm = versionMeta.get(e.versionId);
+		const states = stepsByExec.get(e.id) ?? [];
+		const adhocs = adhocsByExec.get(e.id) ?? [];
+		const adhocHasChildren = new Set(adhocs.map((a) => a.parentId).filter((x): x is number => x !== null));
+		const adhocById = new Map(adhocs.map((a) => [a.id, a]));
+		const seOfTemplate = new Map<number, (typeof stepExecution.$inferSelect)>();
+		const seOfAdhoc = new Map<number, (typeof stepExecution.$inferSelect)>();
+		const stateById = new Map<number, (typeof stepExecution.$inferSelect)>();
+		for (const s of states) {
+			stateById.set(s.id, s);
+			if (s.stepId !== null) seOfTemplate.set(s.stepId, s);
+			if (s.adhocStepId !== null) seOfAdhoc.set(s.adhocStepId, s);
+		}
+
+		// Match progress(m): leaf rows that are neither contingency nor unreleased draft redlines.
+		let done = 0;
+		let total = 0;
+		if (vm) {
+			for (const s of vm.byStepId.values()) {
+				const se = seOfTemplate.get(s.id);
+				if (!se || vm.hasChildren.has(s.id) || s.isContingency) continue;
+				total++;
+				if (isTerminal(se.status)) done++;
+			}
+		}
+		for (const a of adhocs) {
+			const se = seOfAdhoc.get(a.id);
+			if (!se || adhocHasChildren.has(a.id)) continue;
+			const host = a.parentId === null ? a : adhocById.get(a.parentId);
+			if (host?.releasedAt == null) continue;
+			total++;
+			if (isTerminal(se.status)) done++;
+		}
+
+		// Match claimsFor(db, m): resolve each claimed step to its OP, skip terminal OPs.
+		const working: ExecutionRowOut['working'] = [];
+		const rawClaims = claimsByExec.get(e.id);
+		if (rawClaims && isActive(e)) {
+			rawClaims.sort((a, b) => (a.focusedAt ?? '').localeCompare(b.focusedAt ?? ''));
+			for (const p of rawClaims) {
+				const se = stateById.get(p.focusStepId!);
+				if (!se) continue;
+				let opSe = se;
+				let opNumber: string | null = null;
+				if (se.stepId !== null && vm) {
+					const snap = vm.byStepId.get(se.stepId);
+					if (!snap) continue;
+					if (snap.level === 0 || snap.parentId === null) {
+						opNumber = snap.number;
+					} else {
+						const parentSnap = vm.byStepId.get(snap.parentId);
+						const parentSe = seOfTemplate.get(snap.parentId);
+						if (parentSnap && parentSe) {
+							opSe = parentSe;
+							opNumber = parentSnap.number;
+						} else {
+							opNumber = snap.number;
+						}
+					}
+				} else if (se.adhocStepId !== null) {
+					const a = adhocById.get(se.adhocStepId);
+					if (!a) continue;
+					if (a.parentId === null) {
+						opNumber = a.number;
+					} else {
+						const parentA = adhocById.get(a.parentId);
+						const parentSe = seOfAdhoc.get(a.parentId);
+						if (parentA && parentSe) {
+							opSe = parentSe;
+							opNumber = parentA.number;
+						} else {
+							opNumber = a.number;
+						}
+					}
+				} else {
+					continue;
+				}
+				if (isTerminal(opSe.status)) continue;
+				const person = claimNames.get(p.userId);
+				working.push({
+					userId: p.userId,
+					name: person?.name ?? null,
+					avatarUrl: person?.avatarUrl ?? null,
+					stepNumber: opNumber
+				});
+			}
+		}
+
 		return {
 			id: e.id,
 			woNumber: e.woNumber,
@@ -108,7 +247,7 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			procedureNumber: procs.get(e.procedureId)!.templateNumber,
 			procedureName: procs.get(e.procedureId)!.name,
 			versionId: e.versionId,
-			versionNumber: versions.get(e.versionId) ?? 0,
+			versionNumber: vm?.n ?? 0,
 			status: e.status,
 			priority: e.priority,
 			createdAt: e.createdAt,
@@ -118,15 +257,10 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			scheduledStartAt: e.scheduledStartAt,
 			targetCompletionAt: e.targetCompletionAt,
 			createdBy: e.createdById === null ? null : (names.get(e.createdById) ?? null),
-			progressDone: prog.done,
-			progressTotal: prog.total,
-			heldBy: held,
-			working: claimsFor(db, m).map((c) => ({
-				userId: c.userId,
-				name: claimNames.get(c.userId)?.name ?? null,
-				avatarUrl: claimNames.get(c.userId)?.avatarUrl ?? null,
-				stepNumber: m.byId.get(c.stepId)?.number ?? null
-			}))
+			progressDone: done,
+			progressTotal: total,
+			heldBy: isActive(e) ? (holdsByExec.get(e.id) ?? []) : [],
+			working
 		};
 	});
 }
@@ -203,19 +337,15 @@ export function listExecutions(
 	}
 ) {
 	const me = actorUserId(ctx.actor);
-	const term = input.q ? `%${input.q}%` : null;
 	const common = (): (SQL | undefined)[] => [
 		input.procedureId ? eq(execution.procedureId, input.procedureId) : undefined,
 		input.projectId ? eq(execution.projectId, input.projectId) : undefined,
-		term
+		input.q?.trim()
 			? or(
-					like(execution.woNumber, term),
+					textMatch(ctx.db, input.q, execution.woNumber),
 					inArray(
 						execution.procedureId,
-						ctx.db
-							.select({ id: procedure.id })
-							.from(procedure)
-							.where(or(like(procedure.name, term), like(procedure.templateNumber, term)))
+						ctx.db.select({ id: procedure.id }).from(procedure).where(textMatch(ctx.db, input.q, procedure.name, procedure.templateNumber))
 					)
 				)
 			: undefined,
@@ -238,9 +368,13 @@ export function listExecutions(
 				)
 			: undefined,
 		input.held === 'true'
-			? inArray(
-					execution.id,
-					ctx.db.select({ id: issue.executionId }).from(issue).where(and(blockingSql, sql`${issue.executionId} IS NOT NULL`)) as never
+			? // An issue holds only work that can go on, as in `heldBy`.
+				and(
+					inArray(execution.status, [...ACTIVE]),
+					inArray(
+						execution.id,
+						ctx.db.select({ id: issue.executionId }).from(issue).where(and(blockingSql, sql`${issue.executionId} IS NOT NULL`)) as never
+					)
 				)
 			: undefined
 	];
@@ -282,6 +416,21 @@ function peekSerials(db: Db, partNumber: string, n: number): string[] {
 	return Array.from({ length: n }, (_, i) => String(last + i + 1).padStart(3, '0'));
 }
 
+/** One cut is one write transaction, so all its work orders together reserve no more units than a receive. */
+function checkCutUnits(db: Db, outputs: { partId: number; quantity: string }[], quantity: number): void {
+	const ids = outputs.map((o) => o.partId);
+	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
+	let units = 0;
+	for (const o of outputs) {
+		const p = parts.get(o.partId);
+		if (p?.trackingType === 'serialized') units += quantity * outputRecords(p, parseQty(o.quantity)).length;
+	}
+	if (units > MAX_SERIAL_UNITS_PER_RECEIVE) {
+		const message = `This cut makes ${units} serialized units and one cut makes at most ${MAX_SERIAL_UNITS_PER_RECEIVE}: cut fewer work orders at a time`;
+		throw new OpalError(422, 'invalid_input', message, { quantity: message });
+	}
+}
+
 export function previewCut(
 	ctx: Pick<Ctx, 'db'>,
 	input: { procedureId: number; versionId?: number; quantity: number }
@@ -301,7 +450,7 @@ export function previewCut(
 	);
 	const onHand = onHandByPart(ctx, partIds);
 	const have = (id: number) => (onHand.get(id) ?? 0) as Qty;
-	const line = (partId: number, perWo: Qty, required: Qty, usage: 'consume' | 'tooling' | null) => {
+	const line = (partId: number, perWo: Qty, required: Qty, usage: 'consume' | 'tooling' | null, available = have(partId)) => {
 		const p = parts.get(partId)!;
 		return {
 			partId,
@@ -310,38 +459,51 @@ export function previewCut(
 			uom: p.unitOfMeasure,
 			perWorkOrder: formatQty(perWo),
 			required: formatQty(required),
-			available: formatQty(have(partId)),
-			isAvailable: have(partId) >= required,
+			available: formatQty(available),
+			isAvailable: available >= required,
 			usage
 		};
 	};
+	// Tooling is used and returned: one set, not one per work order.
 	const kit = snap.kit.map((k) => {
 		const per = parseQty(k.quantity);
-		return line(k.partId, per, (per * input.quantity) as Qty, null);
+		return k.usage === 'tooling' ? line(k.partId, per, per, 'tooling') : line(k.partId, per, (per * input.quantity) as Qty, null);
 	});
-	// Step kits aggregate by part and usage. Tooling is used and returned: one set, not one per work order.
+	// Step kits aggregate by part and usage. Tooling is used and returned: one set, the most that any
+	// one step uses, not one per step or per work order.
 	const agg = new Map<string, { partId: number; usage: 'consume' | 'tooling'; per: number }>();
 	for (const s of snap.steps) {
 		for (const k of s.kit) {
 			const key = `${k.partId}:${k.usage}`;
 			const cur = agg.get(key) ?? { partId: k.partId, usage: k.usage, per: 0 };
-			cur.per += parseQty(k.quantity);
+			const qty = parseQty(k.quantity);
+			cur.per = k.usage === 'tooling' ? Math.max(cur.per, qty) : cur.per + qty;
 			agg.set(key, cur);
 		}
 	}
+	// A part in both kits is drawn from the same stock: the steps have what the procedure kit leaves.
+	// Tooling comes back, so it takes nothing.
+	const kitDraw = new Map(snap.kit.filter((k) => k.usage !== 'tooling').map((k) => [k.partId, parseQty(k.quantity) * input.quantity]));
+	const left = (id: number) => Math.max(0, have(id) - (kitDraw.get(id) ?? 0)) as Qty;
 	const stepKit = [...agg.values()]
 		.sort((a, b) => a.partId - b.partId || a.usage.localeCompare(b.usage))
-		.map((a) => line(a.partId, a.per as Qty, (a.usage === 'consume' ? a.per * input.quantity : a.per) as Qty, a.usage));
-	const outputs =
-		snap.procedure.procedureType === 'build'
-			? snap.outputs.map((o) => ({
-					partId: o.partId,
-					partNumber: parts.get(o.partId)!.internalPn,
-					partName: parts.get(o.partId)!.name,
-					quantityEach: o.quantity,
-					serials: peekSerials(ctx.db, parts.get(o.partId)!.internalPn, input.quantity)
-				}))
-			: [];
+		.map((a) =>
+			a.usage === 'consume'
+				? line(a.partId, a.per as Qty, (a.per * input.quantity) as Qty, a.usage, left(a.partId))
+				: line(a.partId, a.per as Qty, a.per as Qty, a.usage)
+		);
+	const planned = snap.procedure.procedureType === 'build' ? snap.outputs : [];
+	checkCutUnits(ctx.db, planned, input.quantity);
+	const outputs = planned.map((o) => {
+		const p = parts.get(o.partId)!;
+		return {
+			partId: o.partId,
+			partNumber: p.internalPn,
+			partName: p.name,
+			quantityEach: o.quantity,
+			serials: peekSerials(ctx.db, p.internalPn, input.quantity * outputRecords(p, parseQty(o.quantity)).length)
+		};
+	});
 	return {
 		procedureId: proc.id,
 		procedureNumber: proc.templateNumber,
@@ -382,6 +544,7 @@ export function createExecutions(
 	// An as-built allocation is a physical reference: draft output parts block the whole cut.
 	const outputs = snap.procedure.procedureType === 'build' ? snap.outputs : [];
 	ensurePartsActive(ctx, outputs.map((o) => o.partId), `${proc.name} as-built allocation`);
+	checkCutUnits(ctx.db, outputs, input.quantity);
 
 	const ids: number[] = [];
 	for (let n = 0; n < input.quantity; n++) {
@@ -403,14 +566,7 @@ export function createExecutions(
 		for (const o of outputs) {
 			const p = ctx.db.select().from(part).where(eq(part.id, o.partId)).get();
 			if (!p) continue;
-			const stock = createStockRecord(ctx, {
-				partId: p.id,
-				location: '',
-				lotNumber: woNumber,
-				serialNumber: nextSerial(ctx, p.internalPn),
-				sourceType: 'production'
-			});
-			insert(ctx, executionOutput, { executionId: e.id, stockId: stock.id, quantity: parseQty(o.quantity) });
+			for (const q of outputRecords(p, parseQty(o.quantity))) reserveOutput(ctx, e, p, q);
 		}
 		ids.push(e.id);
 	}
@@ -434,8 +590,11 @@ export function updateExecution(
 	if (!isActive(cur)) throw conflict('execution_closed', `A work order that is ${cur.status.replace('_', ' ')} does not change`);
 	const patch: Partial<typeof execution.$inferInsert> = {};
 	if (input.projectId !== undefined && input.projectId !== cur.projectId) {
-		const linked = ctx.db.select({ id: issue.id }).from(issue).where(eq(issue.executionId, cur.id)).get();
-		if (linked) throw conflict('has_issues', 'Issues of this work order belong to its project; move them first');
+		const linked = ctx.db.select().from(issue).where(eq(issue.executionId, cur.id)).orderBy(asc(issue.id)).all();
+		// The step an issue was raised at is permanent, and a void issue takes no edits.
+		const fixed = linked.find((i) => i.raisedStepId !== null || i.status === 'void');
+		if (fixed) throw conflict('has_issues', `${fixed.issueNumber} cannot leave this work order, so the work order stays in its project`);
+		if (linked.length) throw conflict('has_issues', 'Issues of this work order belong to its project; take them off the work order first');
 		patch.projectId = requireActiveProject(ctx.db, input.projectId).id;
 	}
 	if (input.priority !== undefined) patch.priority = input.priority;

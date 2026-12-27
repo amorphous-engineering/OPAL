@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { hashPassword, verifyPassword } from '../../src/auth/tokens.ts';
+import { hashPassword, loginThrottle, verifyPassword } from '../../src/auth/tokens.ts';
 import { signPayload, verifyPayload } from '../../src/auth/signing.ts';
 import { session, user } from '../../src/db/schema/index.ts';
 import { adminSession, ADMIN, cookieOf, harness, type Harness, makeUser, signIn } from './helpers.ts';
@@ -180,6 +180,63 @@ describe('password change', () => {
 		expect(wrong.status).toBe(403);
 		const missing = await h.call('POST', '/auth/password', { newPassword: 'brand-new-password-1' }, { cookie });
 		expect(missing.status).toBe(403);
+	});
+
+	test('it takes 10 wrong current passwords in 5 minutes, then refuses the right one too', async () => {
+		const h = await harness();
+		await adminSession(h);
+		const bob = makeUser(h, { username: 'bob', passwordHash: await hashPassword('bobs-password-1') });
+		const [one, two] = [await signIn(h, 'bob', 'bobs-password-1'), await signIn(h, 'bob', 'bobs-password-1')];
+		loginThrottle.reset(`change:${bob.id}`);
+		const change = (currentPassword: string, cookie: string) =>
+			h.call('POST', '/auth/password', { currentPassword, newPassword: 'brand-new-password-1' }, { cookie });
+		try {
+			// Sent at once and from two sessions: neither gives more tries.
+			const tries = await Promise.all(Array.from({ length: 14 }, (_, i) => change(`wrong-${i}`, i % 2 ? one : two)));
+			expect(tries.filter((r) => r.status === 403)).toHaveLength(10);
+			expect(tries.filter((r) => r.status === 429)).toHaveLength(4);
+			const right = await change('bobs-password-1', one);
+			expect(right.status).toBe(429);
+			expect((await right.json()).message).toStartWith('Too many failed attempts. Try again in');
+			loginThrottle.reset(`change:${bob.id}`);
+			expect((await change('bobs-password-1', one)).status).toBe(200);
+		} finally {
+			loginThrottle.reset(`change:${bob.id}`);
+		}
+	});
+
+	test('checking the current password does not hold up the writes of other people', async () => {
+		const h = await harness();
+		const admin = await adminSession(h);
+		makeUser(h, { username: 'bob', passwordHash: await hashPassword('bobs-password-1') });
+		const cookie = await signIn(h, 'bob', 'bobs-password-1');
+		let finish!: () => void;
+		const held = new Promise<void>((r) => (finish = r));
+		const spy = spyOn(Bun.password, 'verify').mockImplementation((async () => {
+			await held;
+			return true;
+		}) as never);
+		try {
+			const changing = h.call('POST', '/auth/password', { currentPassword: 'bobs-password-1', newPassword: 'brand-new-password-1' }, { cookie });
+			const write = h.call('POST', '/auth/tokens', { name: 'other' }, { cookie: admin });
+			expect(await Promise.race([write.then((r) => r.status), Bun.sleep(3000).then(() => 'waiting')])).toBe(201);
+			finish();
+			expect((await changing).status).toBe(200);
+		} finally {
+			finish();
+			spy.mockRestore();
+		}
+	});
+
+	test('of two changes sent at once, one wins and the other needs the new password', async () => {
+		const h = await harness();
+		const cookie = await adminSession(h);
+		const both = await Promise.all(
+			['brand-new-password-1', 'brand-new-password-2'].map((newPassword) =>
+				h.call('POST', '/auth/password', { currentPassword: ADMIN.password, newPassword }, { cookie })
+			)
+		);
+		expect(both.map((r) => r.status).sort()).toEqual([200, 403]);
 	});
 
 	test('the new password must be strong enough', async () => {

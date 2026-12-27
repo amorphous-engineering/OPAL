@@ -26,15 +26,14 @@ export function dispState(r: IssueRow): DispState {
 }
 
 /**
- * pending | in_work | in_review | done, independent of the hold. An issue that takes a
- * disposition enters work when it is signed. An advisory issue someone started before
- * non-conformances took a disposition stays in work; it still needs one to close.
+ * pending | in_work | in_review | done, independent of the hold. A signed disposition starts the
+ * work, and it stays started when the containment under it changes. An advisory issue someone
+ * started before non-conformances took a disposition stays in work; it still needs one to close.
  */
 export function ticketState(r: IssueRow): TicketState {
 	if (r.status !== 'open') return 'done';
 	if (r.reviewRequestedAt !== null) return 'in_review';
-	const started =
-		(!containmentBearing(r) && r.workStartedAt !== null) || (takesDisposition(r) && isDispositioned(r));
+	const started = isDispositioned(r) || (!containmentBearing(r) && r.workStartedAt !== null);
 	return started ? 'in_work' : 'pending';
 }
 
@@ -46,18 +45,13 @@ export const selfDispositioned = (r: IssueRow) =>
 
 export const signedSql = and(isNotNull(issue.dispositionType), isNotNull(issue.dispositionedAt))!;
 const bearingSql = ne(issue.containment, 'advisory');
-/** SQL twin of takesDisposition. */
-const takesDispositionSql = or(bearingSql, eq(issue.issueType, 'non_conformance'))!;
 const openSql = eq(issue.status, 'open');
 /** SQL twin of isBlocking. */
 export const blockingSql: SQL = and(openSql, bearingSql, not(signedSql))!;
 
 export function ticketStateSql(state: TicketState): SQL {
 	const quiet = and(openSql, isNull(issue.reviewRequestedAt))!;
-	const started = or(
-		and(eq(issue.containment, 'advisory'), isNotNull(issue.workStartedAt)),
-		and(takesDispositionSql, signedSql)
-	)!;
+	const started = or(signedSql, and(eq(issue.containment, 'advisory'), isNotNull(issue.workStartedAt)))!;
 	switch (state) {
 		case 'done':
 			return ne(issue.status, 'open');

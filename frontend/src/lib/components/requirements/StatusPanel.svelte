@@ -4,7 +4,7 @@
 	import { DetailRow, DetailTable, Section } from '#lib/components/opal/index.js';
 	import type { Ref, Summary } from './types.js';
 
-	let { summary }: { summary: Summary } = $props();
+	let { summary, queueHref }: { summary: Summary; queueHref: string } = $props();
 
 	const v = $derived(summary.verification);
 	const cov = $derived(summary.coverage);
@@ -50,7 +50,7 @@
 		<DetailTable>
 			<DetailRow label="Ready to baseline" mono>
 				{#if summary.readyToBaseline}
-					<a href="/requirements/queue" class="text-info hover:underline"
+					<a href={queueHref} class="text-info hover:underline"
 						>{summary.readyToBaseline} in queue</a
 					>
 				{:else}

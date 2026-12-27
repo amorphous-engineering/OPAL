@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master, rewrite]
+    branches: [release, devel]
   pull_request:
-    branches: [master, rewrite]
+    branches: [release, devel]
 
 jobs:
   typescript:

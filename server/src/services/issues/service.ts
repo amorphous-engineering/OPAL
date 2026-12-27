@@ -19,7 +19,7 @@ import {
 	type zIssueCreate,
 	type zIssueUpdate
 } from '@opal/shared';
-import { type AnyColumn, and, asc, desc, eq, inArray, like, max, or, sql, type SQL } from 'drizzle-orm';
+import { type AnyColumn, and, asc, desc, eq, inArray, max, or, sql, type SQL } from 'drizzle-orm';
 import { personRefs } from '../org/people.ts';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
@@ -30,6 +30,7 @@ import { nextDesignator } from '../designators.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import { requireAddable, requireRemovable } from '../risks/line-rules.ts'; // added by risks
 import { holdsGate } from '../org/gates.ts';
+import { textMatch } from '../platform/search.ts';
 import { hasBlocker } from './holds.ts';
 import { excerpt, issueHooks, notify } from './hooks.ts';
 import {
@@ -305,9 +306,8 @@ export function list(
 		if (bad.length) throw invalid('state', `Invalid state: ${bad.sort().join(', ')}`);
 		states = wanted as TicketState[];
 	}
-	const like_ = input.q ? `%${input.q}%` : undefined;
 	const where = and(
-		like_ ? or(like(issue.title, like_), like(issue.issueNumber, like_)) : undefined,
+		textMatch(ctx.db, input.q, issue.title, issue.issueNumber),
 		input.projectId ? eq(issue.projectId, input.projectId) : undefined, // added by projects
 		input.assignedToId ? eq(issue.assignedToId, input.assignedToId) : undefined,
 		input.issueType ? eq(issue.issueType, input.issueType) : undefined,
@@ -393,8 +393,26 @@ function checkExecution(ctx: Ctx, id: number | null | undefined) {
 		throw invalid('executionId', `Work order ${id} not found`);
 }
 
+/** A draft can be rewritten or deleted, and an anchor on it would keep it there for good. */
+const DRAFT_STEP = 'This step is on a draft redline, so it takes no issue. Use the step that the redline waits on';
+
 /**
- * Reconcile a containment-bearing issue's execution with its step anchors: derive the
+ * A work order and its issues are in one project, so a hold shows on the project it stops. The work
+ * order refuses to leave its issues behind, and this is the same rule from the issue.
+ */
+function checkProject(ctx: Ctx, field: string, projectId: number, executionId: number | null) {
+	if (executionId === null) return;
+	const wo = ctx.db
+		.select({ woNumber: execution.woNumber, projectId: execution.projectId })
+		.from(execution)
+		.where(eq(execution.id, executionId))
+		.get();
+	if (wo && wo.projectId !== projectId)
+		throw invalid(field, `${wo.woNumber} is in another project; its issues belong to the project of the work order`);
+}
+
+/**
+ * Reconcile an issue's execution with its step anchors: derive the
  * execution from an anchor when unset, and reject an anchor from a different execution.
  * Without the execution area wired in, anchors are stored unchecked.
  */
@@ -409,6 +427,7 @@ function reconcileExecution(
 		if (stepId == null) continue;
 		const step = issueHooks.resolveStep(ctx, stepId);
 		if (!step) throw invalid(field, `Step ${stepId} not found`);
+		if (step.draft) throw invalid(field, DRAFT_STEP);
 		if (resolved === null) resolved = step.executionId;
 		else if (step.executionId !== resolved)
 			throw invalid(field, `Step ${stepId} belongs to a different work order than the issue`);
@@ -441,14 +460,13 @@ export function create(ctx: Ctx, input: z.output<typeof zIssueCreate>): Issue {
 	checkExecution(ctx, input.executionId);
 	for (const l of input.links) checkLinkTarget(ctx, l.kind, l.targetId);
 
-	// A non-advisory containment holds one execution through its anchor. Advisory holds nothing.
-	const executionId =
-		input.containment === 'advisory'
-			? (input.executionId ?? null)
-			: reconcileExecution(ctx, input.executionId ?? null, [
-					{ field: 'containmentStepId', stepId: input.containmentStepId },
-					{ field: 'raisedStepId', stepId: input.raisedStepId }
-				]);
+	// An advisory issue holds nothing yet, but the anchors it is raised with are what it holds once
+	// someone widens it, so they are checked for every containment.
+	const executionId = reconcileExecution(ctx, input.executionId ?? null, [
+		{ field: 'containmentStepId', stepId: input.containmentStepId },
+		{ field: 'raisedStepId', stepId: input.raisedStepId }
+	]);
+	checkProject(ctx, 'projectId', input.projectId, executionId);
 
 	let created!: IssueRow;
 	watchHold(
@@ -486,17 +504,36 @@ export function create(ctx: Ctx, input: z.output<typeof zIssueCreate>): Issue {
 
 // ---- update ----
 
-const TEXT_FIELDS = [
+const OBSERVED_TEXT = [
 	'description',
 	'shouldBe',
 	'actual',
 	'stepsToReproduce',
 	'expectedBehavior',
 	'actualBehavior',
-	'expectedBenefit',
-	'rootCause',
-	'correctiveAction'
+	'expectedBenefit'
 ] as const;
+const TEXT_FIELDS = [...OBSERVED_TEXT, 'rootCause', 'correctiveAction'] as const;
+/** What was seen, and where it belongs. The work and the signature both stand on it. */
+const OBSERVATION: readonly string[] = ['title', 'projectId', ...OBSERVED_TEXT];
+
+/** Which edits each state still takes. RECORDS.md lists them. */
+function assertPencil(r: IssueRow, patch: Partial<IssueRow>): void {
+	const changed = (Object.keys(patch) as (keyof IssueRow)[]).filter((k) => patch[k] !== r[k]);
+	const state = ticketState(r);
+	// On a work order the project is a fact of the work order, and checkProject has matched the two.
+	// Without this an issue taken off a work order that changed project could never go back to it.
+	const workOrder = patch.executionId === undefined ? r.executionId : patch.executionId;
+	const follows = (k: string) => k === 'projectId' && workOrder !== null;
+	if (state === 'in_work' && changed.some((k) => OBSERVATION.includes(k) && !follows(k)))
+		throw refuse(`${r.issueNumber} is under way; its observation can no longer change`);
+	if (state === 'in_review') {
+		// A blank corrective action is what the sign-off waits for, so it can still be filled in.
+		const blank = !(r.correctiveAction ?? '').trim();
+		if (changed.some((k) => k !== 'correctiveAction' || !blank))
+			throw refuse(`${r.issueNumber} is in review; return it to work before editing`);
+	}
+}
 
 /**
  * Closing rules. An issue that takes a disposition (it holds work, or it is a non-conformance)
@@ -581,14 +618,16 @@ export function updateIssue(ctx: Ctx, input: z.output<typeof zIssueUpdate>): Iss
 	}
 
 	if (input.executionId !== undefined && input.executionId !== before.executionId) {
+		// Without a work order the issue holds nothing yet, so its first one only adds a hold.
+		const holds = isBlocking(before) && before.executionId !== null;
 		if (input.executionId === null) {
-			if (isBlocking(before))
+			if (holds)
 				throw refuse(
 					`${before.issueNumber} is undispositioned; sign a disposition before detaching its work order`
 				);
 		} else {
 			// Moving the issue would release the hold on the first work order with no disposition.
-			if (isBlocking(before))
+			if (holds)
 				throw refuse(
 					`${before.issueNumber} is undispositioned; sign a disposition before moving it to another work order`
 				);
@@ -605,6 +644,12 @@ export function updateIssue(ctx: Ctx, input: z.output<typeof zIssueUpdate>): Iss
 		}
 		patch.executionId = input.executionId;
 	}
+
+	if (patch.projectId !== undefined || patch.executionId !== undefined) {
+		const next = { ...before, ...patch } as IssueRow;
+		checkProject(ctx, patch.projectId === undefined ? 'executionId' : 'projectId', next.projectId, next.executionId);
+	}
+	assertPencil(before, patch);
 
 	let closing = false;
 	if (input.status === 'closed' && before.status !== 'closed') {
@@ -750,6 +795,10 @@ export function setContainment(
 ): Issue {
 	const r = load(ctx, input.id);
 	assertNotVoid(r);
+	// What an issue held is part of what gets signed off, so it stands from review on.
+	if (r.status === 'closed') throw refuse(`${r.issueNumber} is done; reopen it before changing its containment`);
+	if (ticketState(r) === 'in_review')
+		throw refuse(`${r.issueNumber} is in review; return it to work before changing its containment`);
 	const note = (input.note ?? '').trim();
 	const narrowing = CONTAINMENT_RANK[input.containment] < CONTAINMENT_RANK[r.containment];
 	const nextStepId =
@@ -789,7 +838,11 @@ export function setContainment(
 		if (input.containmentStepId !== null && issueHooks.resolveStep) {
 			const step = issueHooks.resolveStep(ctx, input.containmentStepId);
 			if (!step) throw notFound('Step');
-			if (r.executionId === null) patch.executionId = step.executionId;
+			if (step.draft && input.containmentStepId !== r.containmentStepId) throw refuse(DRAFT_STEP);
+			if (r.executionId === null) {
+				checkProject(ctx, 'containmentStepId', r.projectId, step.executionId);
+				patch.executionId = step.executionId;
+			}
 			else if (step.executionId !== r.executionId)
 				throw refuse(
 					`Step ${input.containmentStepId} belongs to a different work order than this issue`
