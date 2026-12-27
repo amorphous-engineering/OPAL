@@ -14,7 +14,7 @@
 	import type { Column } from '#lib/components/opal/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
-	import { qtyUnit } from '#lib/format.js';
+	import { qtyLeft, qtyUnit } from '#lib/format.js';
 	import { StockPicker, type DocConsumption } from '#lib/components/procedure-doc/index.js';
 	import type { ExecutionStore } from '#lib/execution/store.svelte.js';
 	import type { KitRow, ProductionRow } from '#lib/execution/types.js';
@@ -42,7 +42,7 @@
 	let pick = $state<Record<number, { record: string; qty: string }>>({});
 	let busy = $state(false);
 
-	const remaining = (k: KitRow) => Math.max(0, k.qty_required - k.qty_consumed);
+	const remaining = (k: KitRow) => qtyLeft(k.qty_required, [k.qty_consumed]);
 
 	// Like a correction on paper: a line a redline replaced stays, struck, and what replaced it is
 	// written directly under it. The planned kit comes first; each redline's changes follow.

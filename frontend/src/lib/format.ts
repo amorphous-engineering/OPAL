@@ -3,6 +3,7 @@
  * in dense index rows, always with the full timestamp as its title.
  */
 
+import { formatQty, parseQty, type Qty } from '@opal/shared';
 import { session } from '#lib/session.svelte.js';
 
 export function toDate(value: string | Date | null | undefined): Date | null {
@@ -170,6 +171,12 @@ export function qty(value: number | string | null | undefined, uom?: string | nu
 export function qtyUnit(value: number | string | null | undefined, uom?: string | null): string {
 	const q = qty(value);
 	return q === '—' ? q : `${q} ${uom || 'ea'}`;
+}
+
+/** What is still to draw of a quantity, never below 0. Exact: float arithmetic makes 0.3 - 0.1 more than 0.2. */
+export function qtyLeft(required: number, done: number[]): number {
+	const left = done.reduce((n, q) => n - parseQty(String(q)), parseQty(String(required)) as number);
+	return Number(formatQty(Math.max(0, left) as Qty));
 }
 
 export function money(value: number | string | null | undefined, currency = 'USD'): string {
