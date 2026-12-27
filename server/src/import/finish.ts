@@ -32,7 +32,7 @@ export function importAudit(c: ImportCtx): void {
 
 const NUMBERED: [string, string, string][] = [
 	['OPAL', 'stock_record', 'opal_number'],
-	['WO', 'execution', 'work_order_number'],
+	['WO', 'execution', 'wo_number'],
 	['IT', 'issue', 'issue_number'],
 	['RISK', 'risk', 'risk_number'],
 	['REQ', 'requirement', 'req_number'],
