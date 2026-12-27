@@ -29,8 +29,9 @@ export function stockUrl(opalNumber: string, origin = ''): string {
 
 export async function stockLabel(ctx: DbCtx, opalNumber: string, origin = ''): Promise<StockLabel> {
 	const r = getStockByOpal(ctx, opalNumber);
-	// The record's own number: the QR address shows the same width as the label text.
-	const url = stockUrl(r.opalNumber, origin);
+	// The QR code is drawn before the boundary shortens numbers, so the address takes the width of the
+	// label text here.
+	const url = stockUrl(numbersFor(ctx.db).display(r.opalNumber), origin);
 	return {
 		key: `i-${r.id}`,
 		kind: 'stock',

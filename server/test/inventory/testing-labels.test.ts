@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createApp } from '../../src/app.ts';
 import { apiToken } from '../../src/db/schema/index.ts';
+import { qrSvg } from '../../src/services/inventory/index.ts';
 import { makePart, receive, setup } from './helpers.ts';
 
 async function withRecord() {
@@ -206,6 +207,14 @@ describe('labels', () => {
 		});
 		expect(stock.qrSvg.startsWith('<svg')).toBe(true);
 		expect(part).toMatchObject({ kind: 'part', primary: p.internalPn, url: `http://opal.test/parts/${p.id}` });
+	});
+
+	test('the QR code of a stock label holds the number at the width the label shows', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db).id, '1');
+		const l = (await s.call('GET', `/inventory/labels?inventory=${rec.opalNumber}&origin=http://x`)).body.labels[0];
+		expect([l.primary, l.url]).toEqual(['OPAL-0001', 'http://x/inventory/opal/OPAL-0001']);
+		expect(l.qrSvg).toBe(await qrSvg(l.url));
 	});
 
 	test('a label request is refused before any QR work when it asks for more labels than a sheet holds', async () => {
