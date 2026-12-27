@@ -28,6 +28,7 @@ import type {
 	DocStep,
 	PartHit,
 	SaveState,
+	SpecDraft,
 	StepEdit,
 	WorkcenterOption
 } from '#lib/components/procedure-doc/index.js';
@@ -38,7 +39,8 @@ import {
 	parseQty,
 	type ProcedureDataField,
 	type ProcedureStepImage,
-	type Qty
+	type Qty,
+	type Spec
 } from '@opal/shared';
 
 /** A quantity the editor shows as a number, from the wire decimal. */
@@ -68,6 +70,10 @@ function write(key: string, value: unknown) {
 		/* storage unavailable: the editor works without it */
 	}
 }
+
+/** A spec as one string, whatever the order of its keys. */
+const specKey = (s: Spec | undefined) =>
+	JSON.stringify(Object.entries(s ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 const norm = (v: string | null | undefined) => (v ? v : null);
 
@@ -139,8 +145,15 @@ export class AuthorStore implements DocController {
 	private pending = new Map<number, StepEdit>();
 	private inflight = new Map<number, StepEdit>();
 	private jobs = new Map<string, Job>();
-	/** Entries on screen that cannot be sent (a blank title). Each counts as not saved. */
+	/** Entries on screen that cannot be sent (a blank title, half a spec). Each counts as not saved. */
 	private held = new Map<string, { stepId: number; error: string }>();
+	/** Specs as typed, by step and field. Each lives while the stored spec (`base`) stays the same. */
+	private specs = $state<
+		Record<
+			string,
+			{ stepId: number; field: string; draft: SpecDraft; error: string | null; base: string }
+		>
+	>({});
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
 	private smallDoc = true;
@@ -242,6 +255,7 @@ export class AuthorStore implements DocController {
 				this.opById.delete(id);
 				this.pending.delete(id);
 				for (const [key, h] of this.held) if (h.stepId === id) this.held.delete(key);
+				this.syncSpecs(id);
 				for (const j of [...this.jobs.values()]) if (j.stepId === id && !j.once) this.dropJob(j);
 				this.refreshSummary(id);
 			}
@@ -305,6 +319,7 @@ export class AuthorStore implements DocController {
 				JSON.stringify(st.data_schema) !== JSON.stringify(d.dataSchema)
 			)
 				st.data_schema = d.dataSchema;
+			this.syncSpecs(d.id);
 			const images = d.images.map((i) => ({
 				id: i.id,
 				attachment_id: i.attachmentId,
@@ -487,12 +502,36 @@ export class AuthorStore implements DocController {
 		}
 	}
 
-	/** Mark an entry on screen that cannot be sent, or clear the mark with null. */
-	private hold(key: string, stepId: number, error: string | null) {
+	/** Mark an entry on screen that cannot be sent, so the step reads NOT SAVED. Null clears it. */
+	private hold(step: DocStep, key: string, error: string | null) {
+		const id = `${key}:${step.order}`;
 		if (error === null) {
-			if (!this.held.delete(key)) return;
-		} else this.held.set(key, { stepId, error });
-		this.refreshSummary(stepId);
+			if (!this.held.delete(id)) return;
+		} else this.held.set(id, { stepId: step.order, error });
+		this.refreshSummary(step.order);
+	}
+
+	typedSpec = (step: DocStep, field: string): SpecDraft | undefined =>
+		this.specs[`${step.order}:${field}`]?.draft;
+
+	typeSpec = (step: DocStep, field: string, draft: SpecDraft, error: string | null) => {
+		const base = specKey(step.data_schema?.fields?.find((f) => f.name === field)?.spec);
+		this.specs[`${step.order}:${field}`] = { stepId: step.order, field, draft, error, base };
+		this.syncSpecs(step.order);
+	};
+
+	/** Let go of a typed spec when its field is gone or has another spec, and mark the rest. */
+	private syncSpecs(stepId: number) {
+		const step = this.byId.get(stepId);
+		for (const [key, typed] of Object.entries(this.specs)) {
+			if (typed.stepId !== stepId) continue;
+			const f = step?.data_schema?.fields?.find((x) => x.name === typed.field);
+			const kept = f?.type === 'number' && specKey(f.spec) === typed.base;
+			if (!kept) delete this.specs[key];
+			if (!step) continue;
+			const why = f?.label ? `${f.label}: ${typed.error}` : typed.error;
+			this.hold(step, `spec:${typed.field}`, kept && typed.error ? why : null);
+		}
 	}
 
 	/** (Re)schedule a save. `run` reads the latest pending data when it executes. */
@@ -633,8 +672,8 @@ export class AuthorStore implements DocController {
 			st.title = apply.title ?? '';
 			delete apply.title;
 			this.dropPending(st.order, 'title');
-			this.hold(`title:${st.order}`, st.order, 'A title is required');
-		} else if ('title' in apply) this.hold(`title:${st.order}`, st.order, null);
+			this.hold(st, 'title', 'A title is required');
+		} else if ('title' in apply) this.hold(st, 'title', null);
 		// Typing inside a callout debounces; add, remove and kind changes save at once.
 		const sameShape =
 			'callouts' in apply &&
@@ -664,6 +703,7 @@ export class AuthorStore implements DocController {
 			if ('role' in apply) op.role = apply.role ?? null;
 			if ('strict_sequence' in apply) op.strict_sequence = !!apply.strict_sequence;
 		}
+		if ('data_schema' in apply) this.syncSpecs(st.order);
 		const merged = { ...(this.pending.get(st.order) ?? {}), ...apply };
 		this.pending.set(st.order, merged);
 		const textual =

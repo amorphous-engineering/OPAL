@@ -36,6 +36,7 @@ export type {
 	DocController,
 	PartHit,
 	SaveState,
+	SpecDraft,
 	StepEdit,
 	StockRecord,
 	WorkcenterOption

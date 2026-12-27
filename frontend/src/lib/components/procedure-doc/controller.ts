@@ -9,7 +9,7 @@
  * will be a different set of actions on the same components.
  */
 import { getContext, setContext } from 'svelte';
-import type { ExecUnit, InstalledComponent, RoleMark, UnitSlot } from '@opal/shared';
+import type { ExecUnit, InstalledComponent, RoleMark, SpecKind, UnitSlot } from '@opal/shared';
 import type { Callout, DocLabor, DocMode, DocOp, DocSchema, DocStep, SignoffDef } from './types.js';
 
 export interface StockRecord {
@@ -132,6 +132,16 @@ export interface StepEdit {
 	units?: UnitSlot[] | null;
 }
 
+/** The spec of a data field as typed: the limits can be half a number. */
+export interface SpecDraft {
+	kind: SpecKind | 'none';
+	lower: string;
+	upper: string;
+	nominal: string;
+	plus: string;
+	minus: string;
+}
+
 export interface PartHit {
 	id: number;
 	internal_pn: string | null;
@@ -155,6 +165,10 @@ export interface AuthorActions {
 	/** Message of the last failed save of this step, if any. */
 	stepError(step: DocStep): string | null;
 	retry(): Promise<void>;
+	/** The spec of a data field as typed, or undefined when the stored spec is all there is. */
+	typedSpec(step: DocStep, field: string): SpecDraft | undefined;
+	/** Keep the typed spec until the stored one changes. `error`: it is no spec yet, so not saved. */
+	typeSpec(step: DocStep, field: string, draft: SpecDraft, error: string | null): void;
 	addOp(opts?: { after?: DocOp; contingency?: boolean }): Promise<void>;
 	/** Add a sub-step right after `after` (or first in the OP when `after` is the OP's own step). */
 	addStep(op: DocOp, after: DocStep): Promise<void>;
