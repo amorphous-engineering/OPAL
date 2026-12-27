@@ -212,7 +212,7 @@
 			label: 'DELETE',
 			onselect: remove,
 			strike: true,
-			when: live && risk.acceptedAt === null
+			when: live && risk.acceptedAt === null && risk.realizedIssueId === null
 		}
 	]);
 	const scenarioCheck = $derived(data.readiness.checks.find((c) => c.key === 'scenario_complete'));
