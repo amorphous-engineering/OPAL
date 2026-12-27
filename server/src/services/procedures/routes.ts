@@ -56,7 +56,7 @@ export function mountProcedureRoutes(app: Hono, db: Db, resolveActor: ResolveAct
 				stepId: c.req.param('stepId'),
 				file: form.file,
 				caption
-			});
+			}, () => resolveActor(c));
 			return c.json(out as object, 201);
 		}
 	);

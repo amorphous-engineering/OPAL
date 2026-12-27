@@ -120,7 +120,7 @@ export function mountFiles(app: Hono, db: Db, { resolveActor = actorResolver(db)
 				ownerId: text('ownerId'),
 				kind: text('kind'),
 				note: text('note')
-			});
+			}, () => resolveActor(c));
 			return c.json(out as object, 201);
 		}
 	);

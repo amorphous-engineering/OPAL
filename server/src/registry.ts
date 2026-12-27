@@ -81,7 +81,8 @@ function zodFields(err: z.ZodError): Record<string, string> {
 
 /**
  * Run one operation: validate input, check access, run the handler (in a
- * transaction for writes), validate output. Used by HTTP and MCP alike.
+ * transaction for writes, which checks access again), validate output. Used
+ * by HTTP and MCP alike.
  */
 /**
  * OPAL_OP_COVERAGE=<file>: append the name of every operation a test run calls (once per
@@ -100,6 +101,8 @@ export async function runOp<C extends OpContract>(
 	db: Db,
 	actor: Actor,
 	rawInput: unknown,
+	/** Reads the actor again from the same credential. A write asks once it holds the queue. */
+	actorNow: () => Actor | Promise<Actor>,
 	http?: { cookies: CookieJar; request: RequestInfo }
 ): Promise<OpOutput<C>> {
 	const { contract } = impl;
@@ -107,7 +110,7 @@ export async function runOp<C extends OpContract>(
 	checkAccess(db, contract, actor);
 	const codec = numbersFor(db);
 	try {
-		return displayOutput(await execute(impl, db, actor, canonicalInput(rawInput, codec), http), codec);
+		return displayOutput(await execute(impl, db, actor, canonicalInput(rawInput, codec), actorNow, http), codec);
 	} catch (e) {
 		// An error message may name a record by its stored number.
 		if (e instanceof OpalError) {
@@ -125,6 +128,7 @@ async function execute<C extends OpContract>(
 	db: Db,
 	actor: Actor,
 	rawInput: unknown,
+	actorNow: () => Actor | Promise<Actor>,
 	http?: { cookies: CookieJar; request: RequestInfo }
 ): Promise<OpOutput<C>> {
 	const { contract } = impl;
@@ -137,6 +141,9 @@ async function execute<C extends OpContract>(
 		serialized(async () => {
 			db.run(sql`BEGIN IMMEDIATE`);
 			try {
+				// The write may have waited behind the one that ended this session or took this role away.
+				ctx.actor = await actorNow();
+				checkAccess(db, contract, ctx.actor);
 				const out = await fn();
 				db.run(sql`COMMIT`);
 				return out;
@@ -198,7 +205,7 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 				checkAccess(db, c, actor);
 				keepConnectionOpen(hc);
 			}
-			const out = await runOp(impl, db, actor, input as OpInput<typeof c>, {
+			const out = await runOp(impl, db, actor, input as OpInput<typeof c>, () => resolveActor(hc), {
 				cookies: cookieJar(hc),
 				request: {
 					userAgent: hc.req.header('user-agent') ?? null,
