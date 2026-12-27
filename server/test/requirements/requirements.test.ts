@@ -1150,6 +1150,26 @@ describe('a revision that baselines takes over from the one it supersedes', () =
 			expect(await got(struck.id)).toMatchObject({ parentId: parent.id, stale: false, lifecycleState: 'cancelled' });
 		});
 
+		test('a child of a cancelled draft revision goes to the baseline in force, and follows it to the next revision', async () => {
+			const { call, req, baseline, parent, rev2 } = await withChild();
+			const child = await req({ parentId: rev2.id, title: 'Flowed down from the draft' });
+			await baseline(child.id);
+			await call('POST', `/requirements/${rev2.id}/cancel`, { reason: 'wrong direction' });
+			const got = async () => (await call('GET', `/requirements/${child.id}`)).body;
+			expect(await got()).toMatchObject({ parentId: parent.id, stale: true, lifecycleState: 'baselined' });
+			const rev3 = (await call('POST', `/requirements/${parent.id}/revise`)).body;
+			await baseline(rev3.id);
+			expect(await got()).toMatchObject({ parentId: rev3.id, stale: true });
+		});
+
+		test('a child of a cancelled first draft keeps the parent it had', async () => {
+			const { call, req } = await setup();
+			const parent = await req();
+			const child = await req({ parentId: parent.id });
+			await call('POST', `/requirements/${parent.id}/cancel`, { reason: 'dropped' });
+			expect((await call('GET', `/requirements/${child.id}`)).body).toMatchObject({ parentId: parent.id, stale: false });
+		});
+
 		test('a baseline event does not report a parent change because the parent was later revised', async () => {
 			const { call, baseline, child, rev2 } = await withChild();
 			await baseline(child.id);

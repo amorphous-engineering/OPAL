@@ -54,18 +54,18 @@ function carryAllocations(ctx: Ctx, predecessor: RequirementRow, next: Requireme
 }
 
 /**
- * Live children follow the number to the new revision and go stale until a person looks at them.
+ * Live children follow the number to the revision in force and go stale until a person looks at them.
  * Finished children keep the parent they were written against.
  */
-function carryChildren(ctx: Ctx, predecessor: RequirementRow, next: RequirementRow): void {
+function carryChildren(ctx: Ctx, from: RequirementRow, next: RequirementRow): void {
 	const children = ctx.db
 		.select()
 		.from(requirement)
 		.where(
 			and(
-				eq(requirement.parentId, predecessor.id),
+				eq(requirement.parentId, from.id),
 				inArray(requirement.lifecycleState, [...LIVE]),
-				ne(requirement.reqNumber, predecessor.reqNumber)
+				ne(requirement.reqNumber, from.reqNumber)
 			)
 		)
 		.all();
@@ -158,10 +158,17 @@ export function cancelRow(ctx: Ctx, r: RequirementRow, reason: string): Requirem
 	if (open) {
 		throw refuse(`${r.reqNumber} rev ${open.revision} is open: cancel that revision first`);
 	}
-	return update(ctx, requirement, r.id, {
+	const done = update(ctx, requirement, r.id, {
 		lifecycleState: 'cancelled',
 		cancelledAt: now(),
 		cancelledById: actorUserId(ctx.actor),
 		cancelReason: reason.trim()
 	});
+	// Children that flowed down from a struck draft go back to the baseline in force, or the next
+	// revision would not find them.
+	if (r.supersedesId !== null) {
+		const inForce = ctx.db.select().from(requirement).where(eq(requirement.id, r.supersedesId)).get();
+		if (inForce?.lifecycleState === 'baselined') carryChildren(ctx, r, inForce);
+	}
+	return done;
 }
