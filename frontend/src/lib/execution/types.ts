@@ -228,3 +228,19 @@ export interface ExecutionState {
 	labor: DocLabor[];
 	generated_at: string;
 }
+
+/** One step of the redline form, as its inputs hold it. */
+export interface RedlineStepText {
+	title: string;
+	instructions: string;
+	requires_signoff: boolean;
+	kit: { part_id: number; label: string; uom: string; quantity: string }[];
+}
+
+/** Everything typed into the redline form. `struck` holds `step:part` keys of the kit lines it replaces. */
+export interface RedlineText {
+	issueId: string;
+	title: string;
+	steps: RedlineStepText[];
+	struck: string[];
+}

@@ -34,7 +34,7 @@ import {
 	type StockRecord
 } from '#lib/components/procedure-doc/index.js';
 import { adaptDocument, adaptState } from './adapt.js';
-import type { ExecutionDocument, ExecutionState } from './types.js';
+import type { ExecutionDocument, ExecutionState, RedlineText } from './types.js';
 
 const POLL_MS = 5000;
 /** How long after a step completes the page takes no COMPLETE on another one: a double click. */
@@ -67,8 +67,11 @@ export function unsaved(now: string, saved: string): string {
 
 /** The one form open on the page. It sits inline: nothing here covers the document. */
 export type OpenPanel =
-	/** `op` is the host OP; `draft` the draft redline being rewritten, when editing one. */
-	{ kind: 'redline'; op: DocOp; issueId?: number; draft?: DocOp } | { kind: 'closeShort' } | null;
+	/** `op` is the host OP; `draft` the draft redline being rewritten, when editing one. `typed` is
+	 *  what the form held when its tab closed. */
+	| { kind: 'redline'; op: DocOp; issueId?: number; draft?: DocOp; typed?: RedlineText }
+	| { kind: 'closeShort' }
+	| null;
 
 type WorkRow = { op: DocOp; step: DocStep };
 
