@@ -140,6 +140,19 @@ export function create(
 	return present(ctx, r);
 }
 
+/** Values are stored by field name and mean nothing without the unit, so recorded points hold both. */
+function assertFieldsKept(old: DatasetSchema, next: DatasetSchema): void {
+	const after = new Map(next.fields.map((f) => [f.name, f]));
+	for (const f of old.fields) {
+		const n = after.get(f.name);
+		if (n && n.type === f.type && n.unit === f.unit) continue;
+		throw conflict(
+			'has_points',
+			`The dataset has data points, so '${f.name}' keeps its name, type and unit. Add a field, or archive the dataset and start another`
+		);
+	}
+}
+
 export function updateDataset(
 	ctx: Ctx,
 	i: { id: number; projectId?: number; name?: string; description?: string | null; schema?: DatasetSchema; procedureId?: number | null }
@@ -154,6 +167,7 @@ export function updateDataset(
 	if (i.description !== undefined) patch.description = i.description || null;
 	if (i.schema !== undefined) {
 		checkSchema(i.schema);
+		if (pointCount(ctx, i.id) > 0) assertFieldsKept(cur.schema, i.schema);
 		patch.schema = i.schema;
 	}
 	if (i.procedureId !== undefined) patch.procedureId = i.procedureId;

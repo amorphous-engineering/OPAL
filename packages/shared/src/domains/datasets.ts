@@ -165,7 +165,7 @@ export const datasets = {
 		name: 'datasets.update',
 		method: 'PATCH',
 		path: '/datasets/:id',
-		summary: 'Change a dataset. A null description or procedure clears it. Archived datasets are read-only.',
+		summary: 'Change a dataset. A null description or procedure clears it. Once it has points, each field keeps its name, type and unit, and new fields can be added. Archived datasets are read-only.',
 		input: z.object({
 			id: zId,
 			projectId: zId.optional(), // added by projects

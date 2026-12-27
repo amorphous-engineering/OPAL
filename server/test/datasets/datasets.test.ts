@@ -71,6 +71,24 @@ describe('datasets', () => {
 		expect(r2.json.name).toBe('Renamed');
 	});
 
+	test('once a dataset has points, each field keeps its name, type and unit', async () => {
+		const p = num({ name: 'p', unit: 'bar' });
+		const { api, ds, pts } = await make([p]);
+		const patch = (fields: unknown[]) => api('PATCH', `/datasets/${ds.id}`, { schema: { fields } });
+		// Nothing is recorded yet, so the definition is open.
+		expect((await patch([{ ...p, unit: 'psi' }])).status).toBe(200);
+		expect((await patch([p])).status).toBe(200);
+		await pts({ values: { p: 100 } });
+		for (const fields of [[{ ...p, unit: 'psi' }], [num({ name: 'p' })], [{ ...p, name: 'q' }], [{ name: 'p', type: 'text', unit: 'bar' }], []]) {
+			const r = await patch(fields);
+			expect([r.status, r.json.error]).toEqual([409, 'has_points']);
+		}
+		// A spec, the chart flag and a new field leave the recorded values as they read.
+		const r = await patch([{ ...p, chart: true, spec: { kind: 'max', upper: '90' } }, { name: 'note', type: 'text' }]);
+		expect(r.status).toBe(200);
+		expect(r.json.schema.fields.map((f: any) => f.name)).toEqual(['p', 'note']);
+	});
+
 	test('a dataset without points is deleted', async () => {
 		const { api, ds } = await make();
 		expect((await api('DELETE', `/datasets/${ds.id}`)).status).toBe(200);

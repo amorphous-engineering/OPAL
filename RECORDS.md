@@ -169,4 +169,4 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 ## Reference data
 
-Supplier, workcenter, project, user, dataset definition. These are directory entries, not commitments. They open for reading, and EDIT reveals the fields. Delete sits under MORE and only appears when nothing refers to the entry. A data point captured in a dataset is struck with a reason, not deleted.
+Supplier, workcenter, project, user, dataset definition. These are directory entries, not commitments. They open for reading, and EDIT reveals the fields. Delete sits under MORE and only appears when nothing refers to the entry. A data point captured in a dataset is struck with a reason, not deleted. Once a dataset has points, each field keeps its name, type and unit, because the recorded values are read by them. A new field can still be added.
