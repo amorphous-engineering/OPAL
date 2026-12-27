@@ -317,6 +317,33 @@ describe('images in snapshots', () => {
 		const text = (await s.ok('GET', `/procedures/versions/${v.id}`)).snapshot.steps[0].instructions;
 		expect(text).toBe(`See ![fig](/api/blobs/${up.sha256}) and [x](/api/attachments/999/download)`);
 	});
+
+	test('a picture in the description of a version stays when its attachment is removed', async () => {
+		const s = await setup();
+		const p = await s.proc('Described');
+		await s.step(p.id, 'Read');
+		const form = new FormData();
+		form.set('file', s.png());
+		form.set('ownerType', 'procedure');
+		form.set('ownerId', String(p.id));
+		form.set('kind', 'inline');
+		const up = (await (await s.app.request('/api/attachments', { method: 'POST', body: form })).json()) as any;
+		const description = `![fig](/api/attachments/${up.id}/download)`;
+		await s.ok('PATCH', `/procedures/${p.id}`, { description });
+		const v = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		const snap = (await s.ok('GET', `/procedures/versions/${v.id}`)).snapshot;
+		expect(snap.procedure.description).toBe(`![fig](/api/blobs/${up.sha256})`);
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
+
+		// A version published with the attachment link still reads the same as its draft.
+		const row = s.db.select().from(procedureVersion).where(eq(procedureVersion.id, v.id)).get()!;
+		s.db.update(procedureVersion).set({ content: { ...row.content, procedure: { ...row.content.procedure, description } } }).where(eq(procedureVersion.id, v.id)).run();
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
+
+		await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		await s.ok('DELETE', `/attachments/${up.id}`);
+		expect((await s.app.request(`/api/blobs/${up.sha256}`)).status).toBe(200);
+	});
 });
 
 describe('qr and print data', () => {

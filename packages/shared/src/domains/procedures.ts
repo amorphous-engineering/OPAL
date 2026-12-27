@@ -299,6 +299,7 @@ export const zProcedureSnapshot = z.object({
 		/** The project the procedure belonged to at publish time. */
 		projectId: z.number().int(),
 		name: z.string(),
+		/** Markdown. Inline images point at `/api/blobs/<sha256>`. */
 		description: z.string().nullable(),
 		procedureType: z.enum(PROCEDURE_TYPES)
 	}),

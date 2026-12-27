@@ -52,7 +52,7 @@ export function buildSnapshot(ctx: Pick<Ctx, 'db'>, procedureId: number): Proced
 			templateNumber: proc.templateNumber,
 			projectId: proc.projectId,
 			name: proc.name,
-			description: proc.description,
+			description: freezeInlineLinks(ctx.db, proc.description),
 			procedureType: proc.procedureType
 		},
 		steps: steps.map((s) => ({

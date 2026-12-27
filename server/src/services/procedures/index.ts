@@ -115,7 +115,10 @@ export function hasUnpublishedChanges(ctx: Pick<Ctx, 'db'>, r: ProcedureRow): bo
 	if (r.currentVersionId === null) return null;
 	const current = ctx.db.select().from(procedureVersion).where(eq(procedureVersion.id, r.currentVersionId)).get();
 	if (!current) return null;
-	return !snapshotsEquivalent(buildSnapshot(ctx, r.id), current.content);
+	const was = current.content;
+	// An older version can hold an attachment link in its description. That is no edit of the draft.
+	const description = freezeInlineLinks(ctx.db, was.procedure.description);
+	return !snapshotsEquivalent(buildSnapshot(ctx, r.id), { ...was, procedure: { ...was.procedure, description } });
 }
 
 export function presentProcedure(ctx: Pick<Ctx, 'db'>, r: ProcedureRow): ProcedureOut {
