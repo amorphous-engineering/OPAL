@@ -101,6 +101,8 @@ export const zRedlineOp = z.object({
 	status: z.string(),
 	/** False while the redline is a draft. */
 	released: z.boolean(),
+	/** Review waits on it: not finished, on a work order that still runs. */
+	open: z.boolean(),
 	/** Who finished it and when, once it is done. */
 	doneBy: z.string().nullable(),
 	doneAt: zTimestamp.nullable()

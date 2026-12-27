@@ -25,6 +25,7 @@ import type { Db } from '../../db/client.ts';
 import {
 	adhocStep,
 	dataPoint,
+	execution,
 	executionParticipant,
 	issue,
 	part,
@@ -39,7 +40,7 @@ import { ensurePartsActive } from '../parts/lifecycle.ts';
 
 const invalid = (field: string, message: string) => new OpalError(422, 'invalid_input', message, { [field]: message });
 import { detachAll } from '../platform/index.ts';
-import { type Model, type Row, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
+import { ACTIVE, type Model, type Row, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
 import { stepState } from './present.ts';
 import { checkCompletion } from './steps.ts';
 import { checkDataFields } from '../procedures/steps.ts';
@@ -223,13 +224,19 @@ export function releaseRedline(ctx: Ctx, input: { id: number; redlineId: number 
 	return present(ctx.db, mm, findOp(mm, op.id));
 }
 
+/** The ops of an issue's redlines on work orders that still run. An ended order takes no more work, so nothing waits on its redlines. */
+const liveOps = (issueId: number) =>
+	and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId), inArray(execution.status, [...ACTIVE]));
+
 /** Release every draft redline of an issue: called as its disposition is signed. */
 export function releaseDrafts(ctx: Ctx, issueId: number): string[] {
 	const drafts = ctx.db
-		.select()
+		.select({ op: adhocStep })
 		.from(adhocStep)
-		.where(and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId), isNull(adhocStep.releasedAt)))
-		.all();
+		.innerJoin(execution, eq(execution.id, adhocStep.executionId))
+		.where(and(liveOps(issueId), isNull(adhocStep.releasedAt)))
+		.all()
+		.map((r) => r.op);
 	const at = now();
 	for (const d of drafts) {
 		const m = loadModel(ctx.db, d.executionId);
@@ -240,13 +247,14 @@ export function releaseDrafts(ctx: Ctx, issueId: number): string[] {
 	return drafts.map((d) => d.number);
 }
 
-/** Redline OPs of an issue that are drafts or not finished, by number. */
+/** Redline OPs of an issue that are drafts or not finished and still can be, by number. */
 export function openRedlines(db: Db, issueId: number): string[] {
 	const ops = db
 		.select({ number: adhocStep.number, status: stepExecution.status })
 		.from(adhocStep)
 		.innerJoin(stepExecution, eq(stepExecution.adhocStepId, adhocStep.id))
-		.where(and(eq(adhocStep.issueId, issueId), isNull(adhocStep.parentId)))
+		.innerJoin(execution, eq(execution.id, adhocStep.executionId))
+		.where(liveOps(issueId))
 		.all();
 	return ops.filter((o) => !isTerminal(o.status)).map((o) => o.number);
 }

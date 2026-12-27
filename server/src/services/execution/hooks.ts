@@ -344,6 +344,7 @@ issueHooks.detailExtras = (ctx, i) => {
 			title: r.title,
 			status: r.se.status,
 			released: !r.draft,
+			open: !done && isActive(m.exec),
 			doneBy: done && r.se.completedById !== null ? (names.get(r.se.completedById) ?? null) : null,
 			doneAt: done ? r.se.completedAt : null
 		};

@@ -337,7 +337,7 @@
 				const holds = await opal.issues.holding({ id: issue.id });
 				// The person can leave during the load, as in narrowTo.
 				if (gone) return;
-				const drafts = issue.redlineOps.filter((r) => !r.released).map((r) => r.label);
+				const drafts = openRedlines.filter((r) => !r.released).map((r) => r.label);
 				const ok = await confirm({
 					title: `Sign disposition of ${issue.issueNumber}`,
 					body: `${stateLabel(dispType)} signed by ${session.user?.name ?? 'you'}. ${
@@ -468,9 +468,7 @@
 	);
 	const canWriteRedline = $derived(!!redlineHref && issue.status === 'open');
 	/** Redlines still a draft or not finished: review waits on them. */
-	const openRedlines = $derived(
-		issue.redlineOps.filter((r) => !r.released || !['completed', 'skipped'].includes(r.status))
-	);
+	const openRedlines = $derived(issue.redlineOps.filter((r) => r.open));
 	const waitingRevision = $derived(
 		issue.correctiveRevision !== null && !issue.correctiveRevision.released
 	);

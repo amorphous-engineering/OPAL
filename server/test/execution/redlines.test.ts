@@ -309,6 +309,28 @@ describe('redlines', () => {
 		expect(i.redlineOps[0]).toMatchObject({ label: '2R1', released: true, doneBy: expect.any(String) });
 	});
 
+	test('a redline on a work order that has ended holds its issue no longer', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t, ['A', 'B']);
+		await t.complete(e.id, '1');
+		await redline(t, e, nc.id);
+		await t.disposition(nc.id);
+		await t.ok('POST', `/executions/${e.id}/close-short`, { reason: 'rework failed', issueId: nc.id });
+		expect((await t.ok('GET', `/issues/${nc.id}`)).redlineOps[0]).toMatchObject({ label: '2R1', released: true, open: false });
+		expect((await t.call('POST', `/issues/${nc.id}/review`, {})).status).toBe(200);
+	});
+
+	test('a disposition signed after the work order ended releases nothing into it', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t, ['A', 'B']);
+		await t.complete(e.id, '1');
+		await redline(t, e, nc.id);
+		await t.ok('POST', `/executions/${e.id}/close-short`, { reason: 'x', issueId: nc.id });
+		await t.disposition(nc.id);
+		expect((await t.ok('GET', `/executions/${e.id}/redlines`))[0].releasedAt).toBeNull();
+		expect((await t.call('POST', `/issues/${nc.id}/review`, {})).status).toBe(200);
+	});
+
 	test('deleting an unworked redline writes an audit delete row for each step execution', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t, ['A', 'B']);
