@@ -248,13 +248,13 @@ export class ExecutionStore implements DocController {
 			const before = this.statusByKey[key];
 			if (before !== undefined && !isTerminal(before) && isTerminal(status)) {
 				delete this.overrides[key];
-				this.dropDraft(key);
 			}
 		};
 		for (const op of [...next.ops, ...next.contingency_ops]) {
 			note(`op:${op.order}`, op.status);
 			note(`step:${op.step.order}`, op.step.status);
 			for (const s of op.steps) note(`step:${s.order}`, s.status);
+			for (const s of [op.step, ...op.steps]) this.settleDraft(s);
 		}
 		this.statusByKey = seen;
 		write(this.key('opened'), this.overrides);
@@ -283,13 +283,29 @@ export class ExecutionStore implements DocController {
 		}
 	}
 
-	private dropDraft(key: string) {
-		if (!key.startsWith('step:') && !key.startsWith('op:')) return;
-		const order = Number(key.split(':')[1]);
-		if (this.drafts[order]) {
-			delete this.drafts[order];
-			write(this.key('draft'), this.drafts);
-		}
+	/**
+	 * A step that takes no more data drops what was typed for it. When someone else finished it, the
+	 * typed values are not on the record: name them, so the person can put them in a note.
+	 */
+	private settleDraft(step: DocStep) {
+		const draft = this.drafts[step.order];
+		if (!draft || step.status === 'pending' || step.status === 'in_progress') return;
+		const typed = this.payload(step) ?? {};
+		const lost = (step.data_schema?.fields ?? []).filter((f) => {
+			const v = typed[f.name] ?? null;
+			return f.name in draft && v !== null && !same(v, step.data_captured?.[f.name] ?? null);
+		});
+		delete this.drafts[step.order];
+		write(this.key('draft'), this.drafts);
+		if (!lost.length) return;
+		const show = (v: unknown) =>
+			Array.isArray(v) ? `${v.length} ${v.length === 1 ? 'image' : 'images'}` : String(v);
+		const by = step.signoffs[0]?.signed_by?.name ?? step.completed?.by ?? 'someone else';
+		toast.warning(
+			`${step.number} ${step.status === 'skipped' ? 'skipped' : 'completed'} by ${by}. Not recorded: ` +
+				lost.map((f) => `${f.label || f.name} ${show(typed[f.name])}`).join(', '),
+			{ duration: Infinity, closeButton: true }
+		);
 	}
 
 	/** Rows that take work: a leaf OP, the sub-steps of an OP, and an OP waiting on its own sign-off. */
