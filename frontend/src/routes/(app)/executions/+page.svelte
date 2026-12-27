@@ -82,7 +82,7 @@
 <ListFrame>
 	<FilterBar clear={[...FILTERS, 'status']}>
 		<SearchInput label="Search executions" placeholder="Work order, template number or name" />
-		<div class="flex" role="group" aria-label="Status">
+		<div class="flex flex-wrap gap-y-1" role="group" aria-label="Status">
 			{#each chips as c (c.id)}
 				<button
 					type="button"
