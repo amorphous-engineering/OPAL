@@ -19,6 +19,27 @@ marked.setOptions({ gfm: true, breaks: true });
 const partLinks = partNumberLinks();
 marked.use({ extensions: [partLinks.extension] });
 
+// The parser reads the rest of a paragraph again at each mark, so its time grows with the square of a
+// paragraph full of them. Both hooks run first in the parser's loops and count what is left to read.
+// A paragraph of 4,000 characters fits the budget with a mark at every word, and so does normal text
+// of the longest length.
+const PARSE_BUDGET = 10_000_000;
+let spent = 0;
+function spend(cost: number): false {
+	spent += cost;
+	if (spent > PARSE_BUDGET) throw new RangeError('The markdown takes too long to parse');
+	return false; // the parser's own rule runs
+}
+marked.use({
+	tokenizer: {
+		escape: (src) => spend(src.length),
+		// A block inside a list item. Each one costs several passes over the rest of the item.
+		space(src) {
+			return spend(this.lexer.state.top ? 0 : 10 * src.length);
+		}
+	}
+});
+
 const FORBID_TAGS = [
 	// Inputs and controls. A GFM task list's checkbox is the exception; see tidy().
 	'form',
@@ -112,6 +133,8 @@ export function markdown(source: string | null | undefined): string {
 	}
 	const numbers = numbersIn(source);
 	let html: string;
+	// A long run of spaces is quadratic inside one rule of the parser, where no hook can count.
+	spent = Math.max(0, ...(source.match(/ {1000,}/g) ?? []).map((run) => run.length)) ** 2;
 	try {
 		html = partLinks.using(numbers, () => marked.parse(source, { async: false }) as string);
 	} catch {
