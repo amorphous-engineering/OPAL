@@ -29,8 +29,9 @@
 	let skipping = $state(false);
 	let reason = $state('');
 
-	async function complete() {
-		if (!a.sign || busy) return;
+	async function complete(e: MouseEvent) {
+		// The second click of a double click lands on the next step, which opened under the pointer.
+		if (!a.sign || busy || e.detail > 1) return;
 		busy = true;
 		try {
 			await a.sign(step, 0);

@@ -79,6 +79,8 @@
 		if (!ctl.actions.sign || busy) return;
 		// Only a press on the box completes the step. The keyboard sends a click with no press (detail 0).
 		if (e.detail > 0 && !pressedOn(e.currentTarget)) return;
+		// Nor does the second click of a double click, on whatever box moved under the pointer.
+		if (e.detail > 1) return;
 		busy = true;
 		try {
 			await ctl.actions.sign(step, 0);

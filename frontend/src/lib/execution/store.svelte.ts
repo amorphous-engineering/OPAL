@@ -34,6 +34,8 @@ import { adaptDocument, adaptState } from './adapt.js';
 import type { ExecutionDocument, ExecutionState } from './types.js';
 
 const POLL_MS = 5000;
+/** How long after a step completes the page takes no COMPLETE on another one: a double click. */
+const SETTLE_MS = 500;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -90,6 +92,8 @@ export class ExecutionStore implements DocController {
 	private polling = false;
 	private pollAgain = false;
 	private stopped = false;
+	/** When this person's last step completed, and which it was. */
+	private advanced = { order: 0, at: -Infinity };
 
 	constructor(id: number, viewerId: number | null) {
 		this.id = id;
@@ -621,6 +625,15 @@ export class ExecutionStore implements DocController {
 			}
 		},
 		sign: async (step, slot) => {
+			// The step after a completed one opens under the pointer. A second press this soon was meant
+			// for the first (a touch screen does not count taps). The box of a short step does not move.
+			const { op } = this.findStep(step.order) ?? {};
+			if (
+				step.order !== this.advanced.order &&
+				performance.now() - this.advanced.at < SETTLE_MS &&
+				!(op && isShort(step, op))
+			)
+				return;
 			// Slot 0 is COMPLETE: it carries the captured data and its validation.
 			let data: Record<string, unknown> | undefined;
 			if (slot === 0) {
@@ -642,6 +655,8 @@ export class ExecutionStore implements DocController {
 			}
 			// A note typed into the box goes on the record with the step, never lost to the step closing.
 			if (!(await this.noteDraft.save(step))) return;
+			// The next step opens before the answer to the poll, so the block starts with the request.
+			this.advanced = { order: step.order, at: Infinity };
 			try {
 				await opal.execution.sign({
 					id: this.id,
@@ -659,8 +674,9 @@ export class ExecutionStore implements DocController {
 					if (this.claimedOrder === step.order)
 						await opal.execution.release({ id: this.id }).catch(() => {});
 					this.advanceFrom(step.order);
-				}
+				} else this.advanced.at = -Infinity;
 			} catch (e) {
+				this.advanced.at = -Infinity;
 				toastError(e, 'Step not recorded');
 				await this.refresh();
 			}
@@ -852,6 +868,7 @@ export class ExecutionStore implements DocController {
 
 	/** After the step completes, move the keyboard cursor to the next open step. */
 	private advanceFrom(order: number) {
+		this.advanced = { order, at: performance.now() };
 		const rows = visibleRows(this.shownOps, (op) => this.isOpen(`op:${op.order}`)).filter(
 			(r) => r.step !== r.op.step || r.op.steps.length === 0
 		);
