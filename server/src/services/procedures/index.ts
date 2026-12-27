@@ -296,6 +296,7 @@ export function clone(
 	input: { id: number; newName?: string; copyKit: boolean; copyOutputs: boolean }
 ): Procedure {
 	const source = procedureRow(ctx.db, input.id);
+	requireOpenProject(ctx.db, source.projectId);
 	const copy = insert(ctx, procedure, {
 		templateNumber: nextDesignator(ctx, 'T'),
 		projectId: source.projectId,

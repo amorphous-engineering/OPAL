@@ -51,6 +51,15 @@ describe('procedure records', () => {
 		expect((await s.ok('GET', `/procedures/${src.id}`)).templateNumber).toBe('T-0001');
 	});
 
+	test('an archived project takes no clone, as it takes no new procedure', async () => {
+		const s = await setup();
+		const { id } = await s.published();
+		await s.ok('POST', `/projects/${s.proj.id}/archive`, { reason: 'Flown' });
+		const r = await s.call('POST', `/procedures/${id}/clone`, {});
+		expect([r.status, r.json.error]).toEqual([409, 'project_archived']);
+		expect(s.db.select().from(procedure).all()).toHaveLength(1);
+	});
+
 	test('a deleted draft keeps its number reserved', async () => {
 		const s = await setup();
 		const first = await s.proc('A');
