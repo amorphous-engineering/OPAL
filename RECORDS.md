@@ -60,7 +60,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - The type decides the flow, so it can change only until work starts or a disposition is signed.
 - A signed disposition freezes the observation and the disposition. A signed or done issue cannot be voided.
 - A part link can be added while Pending or In work, because investigation is when another affected part turns up. It comes off only while Pending. In review, Done and Void take no new link.
-- A risk link also obeys the risk, from either page: a realized or closed risk takes no new line, and an accepted, realized or closed risk loses none. A void issue's risk links stay as they are, and a risk cannot link a void issue.
+- A risk link also obeys the risk, from either page: a realized or closed risk takes no new line, and an accepted, realized or closed risk loses none. The risk links of an issue in review, done or void stay as they are, from either page: it takes no new one, it loses none, and a risk with such a link is closed, not deleted.
 - Moving the boundary of a hold off an unfinished step releases that step, so it takes what narrowing takes. Setting a first boundary adds a hold and stays open.
 - A void issue shows its title struck through and its reason at the top. It has no controls except a comment.
 - Disposition fields sit behind EDIT until someone opens them. View mode shows a draft as facts.
@@ -130,7 +130,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 | State | The page answers | Primary | Also | EDIT | MORE |
 |---|---|---|---|---|---|
-| Open | What could go wrong, and what are we doing? | MARK REVIEWED | Link issues, add references | All fields, including score and disposition | ACCEPT (rationale required), CLOSE (reason required), DELETE if never accepted or realized |
+| Open | What could go wrong, and what are we doing? | MARK REVIEWED | Link issues, add references | All fields, including score and disposition | ACCEPT (rationale required), CLOSE (reason required), DELETE if never accepted or realized, and no linked issue is in review, done or void |
 | Accepted | Who accepted what, and is that still true? | MARK REVIEWED | Link issues, add references | Owner, narrative | WITHDRAW ACCEPTANCE (reason required, human only), MARK REALIZED (linked issue and reason required, human only), CLOSE (reason required, human only) |
 | Realized | What did we forecast, and what happened? | Link to the issue | + NEW RISK for residual exposure | | CORRECT RECORD (reason required, logged) |
 | Closed | Why did this close? | | | | REOPEN (reason required, human only if it was ever accepted) |

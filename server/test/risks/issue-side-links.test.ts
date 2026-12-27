@@ -85,3 +85,38 @@ describe('a void issue takes only comments, from the risk side too', () => {
 		expect((await t.call('GET', `/risks/${r.id}`)).body.linkedIssues.map((l: { issueId: number }) => l.issueId)).toEqual([kept.id]);
 	});
 });
+
+describe('the links of an issue in review or done stand from the risk side too', () => {
+	const at = async (t: T, state: 'in_review' | 'done') => {
+		const r = await t.mk();
+		const i = await t.mkIssue('Seat scored');
+		expect((await t.call('POST', `/risks/${r.id}/issues`, { issueId: i.id, role: 'mitigation' })).status).toBe(200);
+		await t.call('POST', `/issues/${i.id}/start`);
+		// In work, a line still goes on and comes off from the risk page.
+		const other = await t.mk();
+		expect((await t.call('POST', `/risks/${other.id}/issues`, { issueId: i.id })).status).toBe(200);
+		expect((await t.call('DELETE', `/risks/${other.id}/issues/${i.id}`)).status).toBe(200);
+		expect((await t.call('POST', `/issues/${i.id}/review`)).status).toBe(200);
+		if (state === 'done') expect((await t.call('POST', `/issues/${i.id}/signoff`)).status).toBe(200);
+		return { r, i, other };
+	};
+
+	for (const state of ['in_review', 'done'] as const) {
+		test(`a risk neither links nor unlinks an issue that is ${state.replace('_', ' ')}, and is not deleted under it`, async () => {
+			const t = await setup();
+			const { r, i, other } = await at(t, state);
+			for (const x of [
+				await t.call('POST', `/risks/${other.id}/issues`, { issueId: i.id }),
+				await t.call('DELETE', `/risks/${r.id}/issues/${i.id}`),
+				await t.call('DELETE', `/risks/${r.id}`)
+			]) {
+				expect(x.status).toBe(409);
+				expect(x.body.error).toBe('issue_state');
+			}
+			expect((await t.call('GET', `/issues/${i.id}`)).body.links).toHaveLength(1);
+			expect((await t.call('GET', `/risks/${r.id}`)).body.linkedIssues[0].ticketState).toBe(state);
+			// Closing the risk stays open.
+			expect((await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'closed', note: 'mitigated' })).status).toBe(200);
+		});
+	}
+});

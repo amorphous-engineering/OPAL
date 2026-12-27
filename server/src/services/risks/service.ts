@@ -30,6 +30,8 @@ import {
 import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { nextDesignator } from '../designators.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
+import { ticketState } from '../issues/state.ts';
+import { requireIssueLines } from './line-rules.ts';
 import {
 	type RiskRow,
 	blank,
@@ -162,6 +164,7 @@ export function hydrate(ctx: Ctx, rows: RiskRow[]): Risk[] {
 					issueNumber: l.issue.issueNumber,
 					title: l.issue.title,
 					status: l.issue.status,
+					ticketState: ticketState(l.issue),
 					role: l.link.riskRole!
 				})),
 			references: refs
@@ -341,7 +344,13 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 	if (row.disposition === 'closed')
 		throw conflict('risk_state', `${row.riskNumber} is closed, so it stays in the register`);
 	// The foreign key would take these lines too, but with no audit row.
-	const lines = ctx.db.select({ id: issueLink.id }).from(issueLink).where(eq(issueLink.riskId, id)).all();
+	const lines = ctx.db
+		.select({ id: issueLink.id, issue })
+		.from(issueLink)
+		.innerJoin(issue, eq(issue.id, issueLink.issueId))
+		.where(eq(issueLink.riskId, id))
+		.all();
+	for (const l of lines) requireIssueLines(l.issue);
 	const refs = ctx.db.select({ id: riskReference.id }).from(riskReference).where(eq(riskReference.riskId, id)).all();
 	for (const l of lines) remove(ctx, issueLink, l.id);
 	for (const x of refs) remove(ctx, riskReference, x.id);

@@ -35,6 +35,7 @@
 	import LinkedIssues from '#lib/components/risks/LinkedIssues.svelte';
 	import ProjectRow from '#lib/components/projects/ProjectRow.svelte'; // added by projects
 	import Score from '#lib/components/risks/Score.svelte';
+	import { takesRiskLinks } from '#lib/components/risks/pickers.js';
 	import { IMPACT, PROBABILITY, dispositionTone } from '#lib/components/risks/types.js';
 	import type { PageData } from './$types';
 
@@ -212,7 +213,11 @@
 			label: 'DELETE',
 			onselect: remove,
 			strike: true,
-			when: live && risk.acceptedAt === null && risk.realizedIssueId === null
+			when:
+				live &&
+				risk.acceptedAt === null &&
+				risk.realizedIssueId === null &&
+				risk.linkedIssues.every(takesRiskLinks)
 		}
 	]);
 	const scenarioCheck = $derived(data.readiness.checks.find((c) => c.key === 'scenario_complete'));
