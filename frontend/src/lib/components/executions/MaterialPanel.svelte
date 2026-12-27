@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Material in and out of the work order: kit against consumption, the consumption ledger
 	// with provenance, and the productions it yields. Every quantity carries its unit.
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import { opal } from '#lib/api.js';
 	import {
 		confirm,
@@ -39,7 +39,8 @@
 		}[];
 	}
 	let avail = $state<Availability | null>(null);
-	let pick = $state<Record<number, { record: string; qty: string }>>({});
+	/** What to draw per part. `need` is what was left to consume when the line was filled in. */
+	let pick = $state<Record<number, { record: string; qty: string; need: number }>>({});
 	let busy = $state(false);
 
 	const remaining = (k: KitRow) => qtyLeft(k.qty_required, [k.qty_consumed]);
@@ -93,21 +94,34 @@
 			for (const k of doc.kit.items) {
 				const it = avail.items.find((x) => x.part_id === k.part_id);
 				const need = remaining(k);
+				const stock = it?.available_locations ?? [];
+				// A line starts over when its remainder changed or its source is used up. The others
+				// keep what was typed.
+				const p = pick[k.part_id];
+				const usable = !p?.record || stock.some((l) => String(l.inventory_record_id) === p.record);
+				if (p?.need === need && usable) continue;
 				// Oldest stock first. Draw what it holds, and the rest comes from the next oldest.
-				const oldest = it?.available_locations[0];
+				const oldest = stock[0];
 				pick[k.part_id] = {
 					record: oldest ? String(oldest.inventory_record_id) : '',
-					qty: String(oldest ? Math.min(need, oldest.quantity) : need)
+					qty: String(oldest ? Math.min(need, oldest.quantity) : need),
+					need
 				};
 			}
 		} catch {
 			/* availability is advisory */
 		}
 	}
-	onMount(loadAvailability);
+	// Someone else can consume a line while this tab is open, so a new remainder fills it in again.
+	const left = $derived(JSON.stringify(doc.kit.items.map((k) => [k.part_id, remaining(k)])));
+	$effect(() => {
+		void left;
+		untrack(loadAvailability);
+	});
 
 	async function consumeKit() {
 		const items = doc.kit.items
+			.filter((k) => remaining(k) > 0)
 			.map((k) => ({ k, p: pick[k.part_id] }))
 			.filter(({ p }) => p && Number(p.qty) > 0)
 			.map(({ p }) => ({ inventory_record_id: Number(p.record), quantity: Number(p.qty) }));
