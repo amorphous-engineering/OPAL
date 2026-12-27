@@ -454,6 +454,10 @@ export function eventDetail(ctx: Ctx, summary: RequirementEventSummary): Require
 				if ((prev[f] ?? '') !== (r[f] ?? '')) changed.push(f);
 			}
 			if (prev.verificationMethod !== r.verificationMethod) changed.push('verification_method');
+			if (prev.tbd !== r.tbd) changed.push('tbd');
+			if (prev.tbr !== r.tbr) changed.push('tbr');
+			if (prev.tbrOwnerId !== r.tbrOwnerId) changed.push('tbr_owner');
+			if (prev.tbrDue !== r.tbrDue) changed.push('tbr_due');
 			// By number: children follow a parent's revisions, and the rows were not re-parented together.
 			if (parentNumber(ctx, prev) !== parentNumber(ctx, r)) changed.push('parent');
 		}

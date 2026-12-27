@@ -207,6 +207,24 @@ describe('baselining', () => {
 		expect(detail.items[0].diff.statement.some((s: any) => s.op === 'insert')).toBe(true);
 		expect((await call('GET', '/requirements/baselines/999')).status).toBe(404);
 	});
+
+	test('a revision that closes a TBR reads as a change on its event', async () => {
+		const { req, call, admin, baseline } = await setup();
+		const r = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(30) });
+		await baseline(r.id);
+		const changedBy = async (id: number, patch: object) => {
+			const next = (await call('POST', `/requirements/${id}/revise`)).body;
+			await call('PATCH', `/requirements/${next.id}`, patch);
+			await baseline(next.id);
+			const [event] = (await call('GET', '/requirements/baselines')).body;
+			return { id: next.id, changed: (await call('GET', `/requirements/baselines/${event.id}`)).body.items[0].changed };
+		};
+		const moved = await changedBy(r.id, { tbrDue: due(60) });
+		expect(moved.changed).toEqual(['tbr_due']);
+		const closed = await changedBy(moved.id, { tbr: false, tbrOwnerId: null, tbrDue: null });
+		expect(closed.changed).toEqual(['tbr', 'tbr_owner', 'tbr_due']);
+		expect((await changedBy(closed.id, { title: closed.changed.join() })).changed).toEqual(['title']);
+	});
 });
 
 describe('revisions', () => {
