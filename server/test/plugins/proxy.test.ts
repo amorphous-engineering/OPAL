@@ -11,7 +11,7 @@ beforeAll(() => {
 		port: 0,
 		async fetch(req) {
 			const url = new URL(req.url);
-			if (url.pathname === '/redirect') return new Response(null, { status: 302, headers: { location: '/x' } });
+			if (url.pathname.endsWith('/redirect')) return new Response(null, { status: 302, headers: { location: url.searchParams.get('to')! } });
 			return Response.json(
 				{ method: req.method, path: url.pathname, query: url.search, body: await req.text(), headers: Object.fromEntries(req.headers) },
 				{ status: 201, headers: { 'x-from-plugin': 'yes', 'set-cookie': 'a=b' } }
@@ -166,21 +166,55 @@ describe('plugin proxy', () => {
 		expect((await s.app.request('/hooks/quiet/task', { method: 'POST' })).status).toBe(404);
 	});
 
-	test('an upstream redirect passes through and proxied pages are sandboxed', async () => {
+	test('a redirect to a path of the plugin passes through and proxied pages are sandboxed', async () => {
+		const s = await setup();
+		addPlugin(s.db, 'kaneo', { permissions: { ops: [], events: [], hooks: true } });
+		stubRuntime({ kaneo: upstream.port! });
+		for (const [to, sent] of [
+			['done', '/plugins/kaneo/done'],
+			['./done?a=1#end', '/plugins/kaneo/done?a=1#end'],
+			['/plugins/kaneo/done', '/plugins/kaneo/done'],
+			['/hooks/kaneo/done', '/hooks/kaneo/done']
+		] as const) {
+			const res = await s.app.request(`/plugins/kaneo/redirect?to=${encodeURIComponent(to)}`);
+			expect(res.status).toBe(302);
+			expect(res.headers.get('location')).toBe(sent);
+			expect(res.headers.get('content-security-policy')).toContain('sandbox');
+		}
+	});
+
+	test('a redirect leads to the plugin on an https page too, where OPAL itself is reached over http', async () => {
 		const s = await setup();
 		addPlugin(s.db, 'kaneo');
 		stubRuntime({ kaneo: upstream.port! });
-		const res = await s.app.request('/plugins/kaneo/redirect');
-		expect(res.status).toBe(302);
-		expect(res.headers.get('location')).toBe('/x');
-		expect(res.headers.get('content-security-policy')).toContain('sandbox');
+		for (const to of ['done', 'http:done', 'http:elsewhere.example/x', 'http:/plugins/kaneo/done']) {
+			const res = await s.app.request(`http://opal.example/plugins/kaneo/redirect?to=${encodeURIComponent(to)}`);
+			expect(res.status).toBe(302);
+			const seen = new URL(res.headers.get('location')!, 'https://opal.example/plugins/kaneo/redirect');
+			expect([to, seen.origin]).toEqual([to, 'https://opal.example']);
+			expect(seen.pathname).toStartWith('/plugins/kaneo/');
+		}
+	});
+
+	test('a redirect to an address outside the plugin is refused', async () => {
+		const s = await setup();
+		addPlugin(s.db, 'kaneo', { permissions: { ops: [], events: [], hooks: true } });
+		stubRuntime({ kaneo: upstream.port! });
+		for (const to of ['/x', '/api/health', '../../api/health', '..\\..\\api/health', '/plugins/kaneo/%2e%2e/other/x', '/plugins/kaneo', '//elsewhere.example/plugins/kaneo/x', 'https://elsewhere.example/', 'http://[']) {
+			for (const from of ['/plugins/kaneo/redirect', '/hooks/kaneo/redirect']) {
+				const res = await s.app.request(`${from}?to=${encodeURIComponent(to)}`, { method: 'POST' });
+				expect([to, res.status]).toEqual([to, 502]);
+				expect(res.headers.get('location')).toBeNull();
+				expect((await res.json()).error).toBe('plugin_redirect_refused');
+			}
+		}
 	});
 
 	test('a plugin page can be framed by this app and by nothing else', async () => {
 		const s = await setup();
 		addPlugin(s.db, 'kaneo');
 		stubRuntime({ kaneo: upstream.port! });
-		const res = await s.app.request('/plugins/kaneo/redirect');
+		const res = await s.app.request('/plugins/kaneo/page');
 		expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
 		expect(res.headers.get('x-frame-options')).toBe('SAMEORIGIN');
 	});

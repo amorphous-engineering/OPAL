@@ -1,7 +1,7 @@
 /** Plugin rows, their files on disk, their settings, and the views the API returns. */
 import { and, eq } from 'drizzle-orm';
 import { join } from 'node:path';
-import { notFound, type PluginDetail, type PluginSummary } from '@opal/shared';
+import { notFound, zPluginActionDef, zPluginPanelDef, zPluginSettingDef, type PluginDetail, type PluginManifest, type PluginSummary } from '@opal/shared';
 import type { Db } from '../../db/client.ts';
 import { plugin, pluginSetting, user } from '../../db/schema/index.ts';
 import { dataDir } from '../../paths.ts';
@@ -35,6 +35,21 @@ export function getPlugin(db: Db, key: string): PluginRow {
 /** The plugin a user belongs to (a plugin token's actor), if any. */
 export function pluginOfUser(db: Db, userId: number): PluginRow | undefined {
 	return db.select().from(plugin).where(eq(plugin.userId, userId)).get();
+}
+
+/**
+ * The stored manifest without the paths this version refuses. A plugin installed before a rule
+ * existed keeps a page an admin can open, to update, disable or remove it. For the same reason a
+ * list its version did not have may be missing.
+ */
+export function servedManifest(row: PluginRow): PluginManifest {
+	const m = row.manifest;
+	return {
+		...m,
+		settings: m.settings?.map((d) => (zPluginSettingDef.safeParse(d).success ? d : { ...d, optionsFrom: undefined })),
+		panels: m.panels?.filter((p) => zPluginPanelDef.safeParse(p).success),
+		actions: m.actions?.filter((a) => zPluginActionDef.safeParse(a).success)
+	};
 }
 
 type SettingRow = typeof pluginSetting.$inferSelect;
@@ -97,7 +112,7 @@ export function toDetail(db: Db, row: PluginRow): PluginDetail {
 	return {
 		...toSummary(row),
 		available: pluginsEnabled(),
-		manifest: row.manifest,
+		manifest: servedManifest(row),
 		settings: row.manifest.settings.map((def) => {
 			const s = byKey.get(def.key);
 			// A row stays secret after its manifest stops saying so: it was given as a secret.

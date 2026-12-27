@@ -295,6 +295,29 @@ describe('plugin operations', () => {
 		expect((await call('GET', '/plugins/nope')).status).toBe(404);
 	});
 
+	test('a plugin installed with paths that are refused now still opens and turns off, without those paths', async () => {
+		const path = '/../elsewhere';
+		db.update(plugin)
+			.set({
+				enabled: true,
+				manifest: {
+					...manifest,
+					settings: [{ key: 'board', label: 'Board', type: 'select', optionsFrom: path }],
+					panels: [{ slot: 'issue.side', title: 'P', path }],
+					actions: [{ label: 'A', path }, { label: 'B', path: '/b' }]
+				}
+			})
+			.run();
+		const res = await call('GET', '/plugins/echo');
+		expect(res.status).toBe(200);
+		expect((await res.json()).manifest).toMatchObject({
+			settings: [{ key: 'board', label: 'Board', type: 'select' }],
+			panels: [],
+			actions: [{ label: 'B', path: '/b' }]
+		});
+		expect((await call('POST', '/plugins/echo/disable')).status).toBe(200);
+	});
+
 	test('plugins.settings refuses an unknown key and a value of the wrong type', async () => {
 		const res = await call('PUT', '/plugins/echo/settings', { values: { nope: 1, retries: 'x', mode: 'medium', url: 'ftp://a' } });
 		expect(res.status).toBe(422);

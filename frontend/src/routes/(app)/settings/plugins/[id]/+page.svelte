@@ -199,6 +199,8 @@
 		try {
 			const res = await fetch(`/plugins/${encodeURIComponent(plugin.id)}${a.path}`, {
 				method: 'POST',
+				// Never followed: a redirect would repeat the POST, with the person's session, wherever the plugin says.
+				redirect: 'error',
 				headers: { accept: 'application/json' }
 			});
 			const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };

@@ -38,7 +38,24 @@ async function userOf(c: Context, db: Db, resolveActor: ResolveActor, key: strin
 	return actorUserId(actor);
 }
 
-async function forward(c: Context, port: number, upstreamPath: string, headers: Headers): Promise<Response> {
+/**
+ * Where a redirect leads, when that is on the plugin's own routes. The browser repeats a request
+ * with the person's session at the new address, so no other address is passed on. The caller sends
+ * this path and not the plugin's text: behind a TLS proxy the browser's page is https and this URL
+ * is http, and the same text can mean another address there.
+ */
+function insideTarget(c: Context, key: string, location: string): string | null {
+	const from = new URL(c.req.url);
+	try {
+		const to = new URL(location, from);
+		const inside = to.origin === from.origin && [`/plugins/${key}/`, `/hooks/${key}/`].some((own) => to.pathname.startsWith(own));
+		return inside ? to.pathname + to.search + to.hash : null;
+	} catch {
+		return null;
+	}
+}
+
+async function forward(c: Context, key: string, port: number, upstreamPath: string, headers: Headers): Promise<Response> {
 	const url = new URL(c.req.url);
 	url.searchParams.delete('pt');
 	const query = url.searchParams.toString();
@@ -56,10 +73,17 @@ async function forward(c: Context, port: number, upstreamPath: string, headers: 
 	} catch {
 		return fail(c, 502, 'plugin_unreachable', 'The plugin did not answer');
 	}
+	const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+	const target = location === null ? null : insideTarget(c, key, location);
+	if (location !== null && target === null) {
+		void res.body?.cancel();
+		return fail(c, 502, 'plugin_redirect_refused', 'The plugin sent a redirect to an address that is not its own');
+	}
 	const out = new Headers();
 	res.headers.forEach((v, k) => {
 		if (!STRIP_RESPONSE.has(k)) out.set(k, v);
 	});
+	if (target !== null) out.set('location', target);
 	// Plugin pages share our origin: a page opened outside the panel iframe still gets no script rights on it.
 	// Only this app's own pages may frame them (the panel iframe); the sandbox keeps the origin opaque.
 	out.set('content-security-policy', "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'");
@@ -102,7 +126,7 @@ export function mountPluginProxy(app: Hono, db: Db, resolveActor: ResolveActor):
 		// A plugin page may stream, or work a while before it answers. Hooks stay under the idle timeout:
 		// they are anonymous, and a webhook sender gives up long before it.
 		keepConnectionOpen(c);
-		return forward(c, port, rest, headers);
+		return forward(c, key, port, rest, headers);
 	});
 
 	app.all('/hooks/:id/*', async (c, next) => {
@@ -113,6 +137,6 @@ export function mountPluginProxy(app: Hono, db: Db, resolveActor: ResolveActor):
 		if (!row || !row.enabled || !row.manifest.permissions.hooks) return fail(c, 404, 'not_found', 'Plugin not found');
 		const port = runtime().port(key);
 		if (port === null) return fail(c, 503, 'plugin_not_running', 'The plugin is not running');
-		return forward(c, port, `/hooks${rest}`, forwardHeaders(c));
+		return forward(c, key, port, `/hooks${rest}`, forwardHeaders(c));
 	});
 }

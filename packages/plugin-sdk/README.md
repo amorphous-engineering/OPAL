@@ -95,6 +95,11 @@ The SDK serves `GET /__health` and then your routes. OPAL reaches them at `/plug
 Webhooks use `/hooks/<id>/<path>` and reach your `/hooks/<path>` route. They carry no login.
 Always check the signature of a webhook with `verifyHmac`.
 
+A redirect must stay on the plugin's own paths. Use a relative address or one that starts with `/plugins/<id>/`. OPAL answers any other redirect with status 502.
+The answer to an action or an `optionsFrom` request must not be a redirect.
+
+In the manifest, the `path` of a panel or an action and `optionsFrom` are paths the plugin serves. They start with `/` and have no `.` or `..` segment and no `\`.
+
 `userOf(c)` returns the signed-in person from the `X-Opal-User` header, or `null`.
 
 ## Events and reconcile

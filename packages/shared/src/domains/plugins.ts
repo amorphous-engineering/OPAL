@@ -40,6 +40,17 @@ const zInnerPath = z
 	.max(200)
 	.refine((p) => !p.startsWith('/') && !p.split(/[\\/]/).includes('..'), 'Must be a relative path inside the plugin');
 
+/**
+ * A path the running plugin serves, below `/plugins/<id>`. OPAL's own pages request it with the
+ * person's session, so nothing in it may lead a browser out of there: no `.` or `..` segment, plain
+ * or encoded, no `\` (a browser reads it as `/`) and no control character (a browser drops some).
+ */
+const zServedPath = z
+	.string()
+	.regex(/^\/[^\s?#\\\p{Cc}]*$/u)
+	.max(200)
+	.refine((p) => !p.split('/').some((s) => /^(\.|%2e){1,2}$/i.test(s)), 'Must stay inside the plugin');
+
 /** An operation name or a pattern that ends in `.*`: `issues.list`, `issues.*`. */
 const zOpPattern = z.string().regex(/^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)*(\.\*)?$|^\*$/, 'Operation name or pattern');
 /** An event type or a pattern that ends in `*`: `execution_comment`, `issue_*`. */
@@ -56,7 +67,7 @@ export const zPluginSettingDef = z.strictObject({
 	 * For `select` and `project-map`: a path the running plugin serves (GET) with
 	 * `{ items: [{ value, label }] }`. The form offers these values.
 	 */
-	optionsFrom: z.string().regex(/^\/[^\s?#]*$/).max(200).optional(),
+	optionsFrom: zServedPath.optional(),
 	default: z.union([z.string(), z.number(), z.boolean()]).optional()
 });
 export type PluginSettingDef = z.infer<typeof zPluginSettingDef>;
@@ -70,18 +81,17 @@ export type PluginOptions = z.infer<typeof zPluginOptions>;
 export const zPluginPanelDef = z.strictObject({
 	slot: z.enum(PANEL_SLOTS),
 	title: z.string().min(1).max(40),
-	/** Path the plugin serves, below /plugins/<id>. */
-	path: z.string().regex(/^\/[^\s?#]*$/).max(200)
+	path: zServedPath
 });
 export type PluginPanelDef = z.infer<typeof zPluginPanelDef>;
 
 /**
  * A button on the plugin page. OPAL POSTs to `path` on the running plugin, which
- * answers `{ message? }`. The page shows the message.
+ * answers `{ message? }`. The page shows the message. A redirect is an error.
  */
 export const zPluginActionDef = z.strictObject({
 	label: z.string().min(1).max(30),
-	path: z.string().regex(/^\/[^\s?#]*$/).max(200)
+	path: zServedPath
 });
 export type PluginActionDef = z.infer<typeof zPluginActionDef>;
 

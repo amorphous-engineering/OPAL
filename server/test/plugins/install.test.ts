@@ -220,6 +220,22 @@ describe('plugins.preview', () => {
 		expect(Object.keys(((await res.json()) as any).fields).length).toBeGreaterThan(0);
 	});
 
+	test('a manifest path that leaves the plugin is refused, in a panel, an action or optionsFrom', async () => {
+		const using = (path: string) => ({
+			panels: [{ slot: 'issue.side', title: 'P', path }],
+			actions: [{ label: 'A', path }],
+			settings: [{ key: 'board', label: 'Board', type: 'select', optionsFrom: path }]
+		});
+		for (const path of ['/../x', '/a/../../x', '/./x', '/%2e%2E/x', '/.%2e/x', '/..', '/..\\x', '/a\\b', '/..\u0001']) {
+			serve({ HEAD: SHA1 }, { HEAD: repoTarball(goodFiles(using(path))) });
+			const res = await call('POST', '/plugins/preview', { source: 'owner/repo' });
+			expect([path, res.status]).toEqual([path, 422]);
+			expect(Object.keys(((await res.json()) as any).fields).sort()).toEqual(['actions.0.path', 'panels.0.path', 'settings.0.optionsFrom']);
+		}
+		serve({ HEAD: SHA1 }, { HEAD: repoTarball(goodFiles(using('/a..b/.well-known/x.json'))) });
+		expect((await call('POST', '/plugins/preview', { source: 'owner/repo' })).status).toBe(200);
+	});
+
 	test('a repository without a manifest is refused', async () => {
 		serve({ HEAD: SHA1 }, { HEAD: repoTarball({ 'readme.md': 'x' }) });
 		const res = await call('POST', '/plugins/preview', { source: 'owner/repo' });
