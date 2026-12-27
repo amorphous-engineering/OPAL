@@ -87,7 +87,11 @@
 	let assemblyQty = $state('1');
 	let description = $state(s0?.description ?? '');
 	// The schema's defaults fill a new part; a variant keeps its source's values.
-	let metaVals = $state(metaValues(schema0.customFields, s0?.metadata ?? null, (f) => f.default));
+	let metaVals = $state(
+		s0
+			? metaValues(schema0.customFields, s0.metadata)
+			: metaValues(schema0.customFields, null, (f) => f.default)
+	);
 
 	let preview = $state<{ partNumber: string; tier: number } | null>(null);
 	let busy = $state(false);
