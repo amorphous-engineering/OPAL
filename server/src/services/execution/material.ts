@@ -19,6 +19,7 @@ import { executionOutput, part, stockMove, stockRecord } from '../../db/schema/i
 import { insert, update } from '../../write.ts';
 import { nextSerial } from '../designators.ts';
 import { balancesForPart, consumeStock, createStockRecord, produceStock } from '../inventory/index.ts';
+import { holdingIssues } from '../issues/holds.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 import { outputRecords } from '../procedures/kit.ts';
 import { getRow, isActive, loadModel, type Model, opRowOf, type Row } from './model.ts';
@@ -248,6 +249,14 @@ export function outputsOf(ctx: Pick<Ctx, 'db'>, executionId: number) {
 	}));
 }
 
+/** What keeps a work order from completing also keeps what it makes off the shelf. */
+function requireNoHold(db: Db, m: Model) {
+	const held = holdingIssues(db, m.exec.id).map((i) => i.issueNumber);
+	if (held.length) {
+		throw new OpalError(409, 'execution_held', `${m.exec.woNumber} is held: its output goes into stock after ${held.join(', ')} has a signed disposition`);
+	}
+}
+
 export function produce(
 	ctx: Ctx,
 	input: {
@@ -258,6 +267,7 @@ export function produce(
 ) {
 	const m = loadModel(ctx.db, input.id);
 	requireOpen(m);
+	requireNoHold(ctx.db, m);
 	// A produced as-built item is a physical reference: draft parts block it.
 	ensurePartsActive(ctx, input.items.map((i) => i.partId), 'production output (as-built)');
 	const stockIds: number[] = [];
@@ -402,6 +412,7 @@ function perUnit(ctx: Ctx, m: Model, plan: OutputPlan): OutputPlan[] {
 export function finalize(ctx: Ctx, input: { id: number; location: string; notes?: string | null }) {
 	const m = loadModel(ctx.db, input.id);
 	if (m.exec.status !== 'completed') throw new OpalError(409, 'not_completed', 'Execution must be completed before finalizing production');
+	requireNoHold(ctx.db, m);
 	const plans = unbooked(ctx.db, input.id).flatMap((p) => perUnit(ctx, m, p));
 	if (!plans.length) throw new OpalError(409, 'nothing_to_finalize', 'No planned production to finalize');
 	// Components: consume moves of this execution not yet linked to an assembly. A move links to

@@ -98,6 +98,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - A unit stays named once material went into it or came out of it on that order.
 - A kit line marked INTO a slot installs into the unit named there. A removal is a new line on the step: what came out of which unit, and where it went. It is offered where parts come off: a step that installs into a unit, and an OP that names units and has steps under it. An OP that only names units, such as a launch record, offers none. A serialized component may go back to stock under its own OPAL number. Lot and bulk parts are scrapped.
 - Cutting a build reserves an OPAL number and a serial for each output, one per unit when the output is serialized. FINALIZE books them after the work order completes. With several outputs or units, the consumed components are recorded in the first one.
+- While an undispositioned issue holds a work order, its output stays off the shelf: RECORD OUTPUT and FINALIZE are refused and name the issue.
 - A unit's page lists every work order that named it, or an assembly it was in at the time, and counts the completed ones per procedure. Void and closed-short orders are listed and not counted.
 
 ## Procedure template

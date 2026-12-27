@@ -176,6 +176,47 @@ describe('production and finalize', () => {
 	});
 });
 
+describe('output of a held work order', () => {
+	async function build(t: Awaited<ReturnType<typeof setup>>) {
+		const asm = await t.bulk('Assembly');
+		const p = await t.proc('Build it', { procedureType: 'build' });
+		await t.step(p.id, 'Assemble');
+		await t.ok('POST', `/procedures/${p.id}/outputs`, { partId: asm.id, quantity: '1' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		return { asm, e: await t.cut(p.id) };
+	}
+
+	test.each(['wo', 'op', 'step'])('stays off the shelf while an issue holds the %s, and is produced once that is dispositioned', async (containment) => {
+		const t = await setup();
+		const { asm, e } = await build(t);
+		const nc = await t.nc(e.id, '1', { containment });
+		const item = { items: [{ partId: asm.id, quantity: '1', location: 'Dock' }] };
+		const held = await t.call('POST', `/executions/${e.id}/produce`, item);
+		expect(held.status).toBe(409);
+		expect(held.json.message).toContain(nc.json.issueNumber);
+		expect((await t.ok('GET', `/executions/${e.id}/productions`)).map((x: any) => x.status)).toEqual(['planned']);
+		await t.disposition(nc.json.id);
+		await t.ok('POST', `/executions/${e.id}/produce`, item);
+	});
+
+	test('an advisory issue holds nothing back', async () => {
+		const t = await setup();
+		const { asm, e } = await build(t);
+		await t.nc(e.id, '1', { containment: 'advisory' });
+		await t.ok('POST', `/executions/${e.id}/produce`, { items: [{ partId: asm.id, quantity: '1', location: 'Dock' }] });
+	});
+
+	test('an issue raised after the last step keeps the output from being finalized', async () => {
+		const t = await setup();
+		const { e } = await build(t);
+		await t.complete(e.id, '1');
+		const nc = await t.nc(e.id, '1', { containment: 'wo' });
+		expect((await t.call('POST', `/executions/${e.id}/finalize`, { location: 'Dock' })).status).toBe(409);
+		await t.disposition(nc.json.id);
+		await t.ok('POST', `/executions/${e.id}/finalize`, { location: 'Dock' });
+	});
+});
+
 describe('a build of several serialized units', () => {
 	async function pair(t: Awaited<ReturnType<typeof setup>>) {
 		const fin = await t.part('Fin');
