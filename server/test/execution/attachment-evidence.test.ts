@@ -49,6 +49,21 @@ describe('attachment evidence', () => {
 		expect(del.json.message).toContain('signed data');
 	});
 
+	test('a photo field takes only captures of its own step', async () => {
+		const t = await setup();
+		const { e, sid, id } = await withCapture(t);
+		const other = await withCapture(t);
+		const issue = await t.ok('POST', '/issues', { projectId: t.proj.id, title: 'Scratch' });
+		const onIssue = ((await (await upload(t, 'issue', issue.id, 'reference')).json()) as { id: number }).id;
+		const notCapture = ((await (await upload(t, 'step_execution', sid, 'reference')).json()) as { id: number }).id;
+		for (const shot of [[999999], [onIssue], [other.id], [notCapture], [id, onIssue], [null], 'photo.png']) {
+			const r = await t.complete(e.id, '1', { dataCaptured: { shot } });
+			expect(r.status).toBe(422);
+			expect(r.json.fields.shot).toContain('upload the photo to this step');
+		}
+		expect((await t.complete(e.id, '1', { dataCaptured: { shot: [id] } })).status).toBe(200);
+	});
+
 	test('an open step still takes and drops captures', async () => {
 		const t = await setup();
 		const { id } = await withCapture(t);

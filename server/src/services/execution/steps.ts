@@ -5,7 +5,7 @@
 import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, decimalOf, forbidden, now } from '@opal/shared';
 import { and, eq, ne } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
-import { execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
+import { attachment, execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 import { gateRefusal, holdsGate } from '../org/gates.ts';
 import { holdsSlotRole, roleNamesOf } from '../org/roles.ts';
@@ -21,12 +21,21 @@ const refuse = (message: string, status = 409) => new OpalError(status, 'step_bl
 
 /**
  * Problems with captured values, by field name: required, invalid number, not true/false,
- * legacy min/max.
+ * legacy min/max, a photo that is not a capture of this step.
  * A field with a spec is never refused for its value; the completion blocker `out_of_spec` handles it.
  */
-export function captureProblems(row: Row, data: Record<string, unknown> | null | undefined): Record<string, string> {
+export function captureProblems(ctx: Ctx, row: Row, data: Record<string, unknown> | null | undefined): Record<string, string> {
 	const out: Record<string, string> = {};
 	const values = data ?? {};
+	// A capture of the step is frozen with its signature; any other file could go afterwards.
+	const captures = new Set<unknown>(
+		ctx.db
+			.select({ id: attachment.id })
+			.from(attachment)
+			.where(and(eq(attachment.ownerType, 'step_execution'), eq(attachment.ownerId, row.id), eq(attachment.kind, 'capture')))
+			.all()
+			.map((a) => a.id)
+	);
 	for (const f of row.dataSchema?.fields ?? []) {
 		const label = f.label ?? f.name;
 		const raw = values[f.name];
@@ -39,6 +48,10 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 		// A boolean is answered true or false; false is an answer, not a missing value.
 		if (f.type === 'boolean' && v !== undefined && v !== null && typeof v !== 'boolean') {
 			out[f.name] = `${label}: answer TRUE or FALSE`;
+			continue;
+		}
+		if (f.type === 'photo' && v !== undefined && v !== null && v !== '') {
+			if (!(Array.isArray(v) ? v : [v]).every((x) => captures.has(x))) out[f.name] = `${label}: upload the photo to this step`;
 			continue;
 		}
 		if (f.type === 'number' && v !== undefined && v !== null && v !== '') {
@@ -179,7 +192,7 @@ export function signStep(
 
 	let started = false;
 	if (input.slot === 0) {
-		const problems = captureProblems(row, input.dataCaptured);
+		const problems = captureProblems(ctx, row, input.dataCaptured);
 		const first = Object.values(problems)[0];
 		if (first) throw new OpalError(422, 'invalid_input', first, problems);
 		started = markInWork(ctx, m);
