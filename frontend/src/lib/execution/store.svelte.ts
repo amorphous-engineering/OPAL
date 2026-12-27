@@ -57,6 +57,12 @@ function write(key: string, value: unknown) {
 	}
 }
 
+/** What a text box holds that is not in the text just saved from it: typing goes on while it saves. */
+export function unsaved(now: string, saved: string): string {
+	const rest = now.trimStart();
+	return rest.startsWith(saved) ? rest.slice(saved.length).trimStart() : now;
+}
+
 /** The one form open on the page. It sits inline: nothing here covers the document. */
 export type OpenPanel =
 	/** `op` is the host OP; `draft` the draft redline being rewritten, when editing one. */
@@ -752,7 +758,8 @@ export class ExecutionStore implements DocController {
 						body: body || files.map((f) => f.name).join(', ')
 					});
 					this.notesOwed[order] = note.id;
-					delete this.noteBodies[order];
+					// What was typed while it saved is the next note, not lost with this one.
+					this.noteBodies[order] = unsaved(this.noteBodies[order] ?? '', body);
 					write(this.key('note'), this.noteBodies);
 				}
 				for (const file of files) {
