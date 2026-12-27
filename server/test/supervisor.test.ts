@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { childHost } from '../src/supervisor/child.ts';
 import { Supervisor, defaultChildCommand } from '../src/supervisor/supervisor.ts';
 import { hasDisplay, openCommand } from '../src/supervisor/browser.ts';
 import { assetName } from '../src/supervisor/updater.ts';
@@ -98,6 +99,30 @@ describe('lifecycle', () => {
 		await until(() => sup.child.state === 'crashed');
 		await Bun.sleep(100);
 		expect(sup.child.state).toBe('crashed');
+	});
+	test('a server that listens on one address is healthy, and the control page links to it', async () => {
+		const { sup, childPort } = make(['--host', '::1'], { childHost: childHost(['--host', '::1']) });
+		sup.child.start();
+		await until(() => sup.child.state === 'running');
+		expect(sup.status().url).toBe(`http://[::1]:${childPort}`);
+	});
+	test('a server that refuses hosts it does not know is healthy', async () => {
+		const { sup } = make(['--host', '::1', '--localhost-only', '1'], { childHost: '[::1]' });
+		sup.child.start();
+		await until(() => sup.child.state === 'running');
+	});
+	test('a server that listens on every address is reached on this computer', () => {
+		const saved = process.env.OPAL_HOST;
+		try {
+			delete process.env.OPAL_HOST;
+			for (const args of [[], ['--host', '0.0.0.0'], ['--host', '::']]) expect(childHost(args)).toBe('127.0.0.1');
+			process.env.OPAL_HOST = '192.168.1.5';
+			expect(childHost([])).toBe('192.168.1.5');
+			expect(childHost(['--host', '10.0.0.2'])).toBe('10.0.0.2');
+		} finally {
+			if (saved === undefined) delete process.env.OPAL_HOST;
+			else process.env.OPAL_HOST = saved;
+		}
 	});
 	test('ring buffer keeps the last lines', async () => {
 		const { sup } = make([], {

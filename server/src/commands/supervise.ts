@@ -2,7 +2,7 @@
 import { hardenDataDir } from '../harden.ts';
 import { dataDir } from '../paths.ts';
 import { hasDisplay, openBrowser } from '../supervisor/browser.ts';
-import { childPort } from '../supervisor/child.ts';
+import { childHost, childPort } from '../supervisor/child.ts';
 import { Supervisor, defaultChildCommand } from '../supervisor/supervisor.ts';
 import { flag } from './args.ts';
 
@@ -21,6 +21,7 @@ export function supervise(args: string[]): void {
 	const sup = new Supervisor({
 		controlPort,
 		childPort: childPort(rest),
+		childHost: childHost(rest),
 		childCommand: () => defaultChildCommand(rest),
 		dataDir: dataDir(),
 		binaryPath: process.execPath

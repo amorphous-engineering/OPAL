@@ -6,6 +6,8 @@ export interface ChildOptions {
 	/** Command to run. A function, so a swapped binary is picked up on the next start. */
 	command: () => string[];
 	port: number;
+	/** Where the server answers, ready for a URL. Default 127.0.0.1. */
+	host?: string;
 	maxLines?: number;
 	/** Time to wait for /api/health before the child counts as crashed. */
 	healthTimeoutMs?: number;
@@ -35,6 +37,10 @@ export class Child {
 
 	get port(): number {
 		return this.opts.port;
+	}
+
+	get url(): string {
+		return `http://${this.opts.host ?? '127.0.0.1'}:${this.opts.port}`;
 	}
 
 	log(count = this.maxLines): string[] {
@@ -110,7 +116,9 @@ export class Child {
 		const every = this.opts.healthPollMs ?? 250;
 		while (gen === this.generation && this.state === 'starting') {
 			try {
-				const res = await fetch(`http://127.0.0.1:${this.opts.port}/api/health`, {
+				// With OPAL_PUBLIC_URL set, the server refuses a Host that is not listed. It always takes localhost.
+				const res = await fetch(`${this.url}/api/health`, {
+					headers: { host: `localhost:${new URL(this.url).port}` },
 					signal: AbortSignal.timeout(1000)
 				});
 				if (res.ok && gen === this.generation && this.state === 'starting') {
@@ -174,4 +182,12 @@ export class Child {
 export function childPort(args: string[]): number {
 	const i = args.indexOf('--port');
 	return Number((i >= 0 ? args[i + 1] : undefined) ?? process.env.OPAL_PORT ?? 8080);
+}
+
+/** Address the server child answers on. One that listens on a single address does not answer on 127.0.0.1. */
+export function childHost(args: string[]): string {
+	const i = args.indexOf('--host');
+	const host = (i >= 0 ? args[i + 1] : undefined) ?? process.env.OPAL_HOST ?? '0.0.0.0';
+	if (host === '' || host === '0.0.0.0' || host === '::') return '127.0.0.1';
+	return host.includes(':') ? `[${host}]` : host;
 }
