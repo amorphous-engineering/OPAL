@@ -67,23 +67,20 @@ export function listConsumptions(ctx: Pick<Ctx, 'db'>, executionId: number, step
 
 // ---------------------------------------------------------------- kit check
 
+/** Stock for every line of the reconciliation: step kits and released redlines draw on it too. */
 export function kitAvailability(ctx: Pick<Ctx, 'db'>, executionId: number) {
 	const m = loadModel(ctx.db, executionId);
-	const ids = m.snapshot.kit.map((k) => k.partId);
-	const parts = new Map(ids.length ? ctx.db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
-	const items = m.snapshot.kit.map((k) => {
-		const p = parts.get(k.partId)!;
+	const items = reconcile(ctx.db, m).kitItems.map((k) => {
 		const stock = balancesForPart(ctx, k.partId).filter((b) => b.balance > 0);
 		const available = stock.reduce((n, b) => n + b.balance, 0) as Qty;
-		const required = parseQty(k.quantity);
 		return {
-			partId: p.id,
-			partNumber: p.internalPn,
-			partName: p.name,
-			uom: p.unitOfMeasure,
-			quantityRequired: k.quantity,
+			partId: k.partId,
+			partNumber: k.partNumber,
+			partName: k.partName,
+			uom: k.uom,
+			quantityRequired: k.qtyRequired,
 			quantityAvailable: formatQty(available),
-			isAvailable: available >= required,
+			isAvailable: available >= parseQty(k.qtyRequired),
 			locations: stock.map((b) => ({
 				stockId: b.stockId,
 				opalNumber: b.opalNumber,

@@ -17,18 +17,32 @@ async function kitted(t: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('kit and consumption', () => {
-	test('the kit check compares the snapshot kit with stock and lists where to draw from', async () => {
+	test('the kit check compares the kit with stock and lists where to draw from', async () => {
 		const t = await setup();
-		const { screw, pid } = await kitted(t);
+		const { screw, plate, pid } = await kitted(t);
 		const e = await t.cut(pid);
 		await t.stock(screw.id, '1', 'A1');
 		let kit = await t.ok('GET', `/executions/${e.id}/kit`);
 		expect(kit.allAvailable).toBe(false);
 		expect(kit.items[0]).toMatchObject({ quantityRequired: '2', quantityAvailable: '1', isAvailable: false });
 		await t.stock(screw.id, '5', 'B2');
+		await t.stock(plate.id, '1');
 		kit = await t.ok('GET', `/executions/${e.id}/kit`);
 		expect(kit.allAvailable).toBe(true);
 		expect(kit.items[0].locations.map((l: any) => l.location)).toEqual(['A1', 'B2']);
+	});
+
+	test('the kit check has stock for every part the reconciliation lists, step parts included', async () => {
+		const t = await setup();
+		const { screw, plate, pid } = await kitted(t);
+		const e = await t.cut(pid);
+		await t.stock(screw.id, '2');
+		const ps = await t.stock(plate.id, '1');
+		const kit = await t.ok('GET', `/executions/${e.id}/kit`);
+		const listed = (await t.ok('GET', `/executions/${e.id}/bom`)).kitItems;
+		expect(kit.items.map((i: any) => i.partId)).toEqual(listed.map((i: any) => i.partId));
+		expect(kit.items[1]).toMatchObject({ partId: plate.id, quantityRequired: '1', locations: [{ stockId: ps.id }] });
+		expect(kit.allAvailable).toBe(true);
 	});
 
 	test('consuming stock at the procedure level books a consume move linked to the execution', async () => {

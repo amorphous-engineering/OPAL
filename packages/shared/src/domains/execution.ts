@@ -1315,7 +1315,7 @@ export const execution = {
 		name: 'execution.kit',
 		method: 'GET',
 		path: '/executions/:id/kit',
-		summary: 'Check the snapshot kit against live stock, with the stock records to draw from.',
+		summary: 'Check the kit (procedure, steps and released redlines) against live stock, with the stock records to draw from.',
 		input: z.object({ id: zId }),
 		output: zKitAvailability,
 		access: 'signed-in',
