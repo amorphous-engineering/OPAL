@@ -12,6 +12,7 @@ export type DesignatorPrefix = (typeof DESIGNATOR_PREFIXES)[number];
 export const STORED_DIGITS = 10;
 
 const ALT = DESIGNATOR_PREFIXES.join('|');
+const TEN_DIGITS = new RegExp(`\\d{${STORED_DIGITS}}`);
 const ANY_WIDTH = new RegExp(`^(${ALT})-(\\d{1,${STORED_DIGITS}})$`, 'i');
 // Word-bounded so a stored number inside generated text (a notification, a CSV) is found too.
 const STORED_IN_TEXT = new RegExp(`(?<![\\w-])(${ALT})-(\\d{${STORED_DIGITS}})(?![\\w])`, 'g');
@@ -146,7 +147,11 @@ export function numberCodec(width: number, scheme: PartNumberScheme = FALLBACK_S
 	const joiners = [...new Set(schemes.map(variantJoinerOf).filter(Boolean))];
 	const all = schemes.map((s) => schemeCodec(width, s, former.length ? joiners : []));
 	const strip = ({ text, stored }: Found) => ({ text, stored });
-	const display = (text: string) => all.reduce((out, c) => c.display(out), text);
+	const display = (text: string) => {
+		// Every stored number contains a 10-digit sequence; strings without one need no regex pass.
+		if (text.length < STORED_DIGITS || !TEN_DIGITS.test(text)) return text;
+		return all.reduce((out, c) => c.display(out), text);
+	};
 	const split = (stored: string) => {
 		for (const c of all) {
 			const hit = c.split(stored);

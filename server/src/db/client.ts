@@ -76,6 +76,9 @@ export function openDb(
 ): Db {
 	const sqlite = new Database(path, { create: true, strict: true });
 	sqlite.run('PRAGMA journal_mode = WAL');
+	sqlite.run('PRAGMA synchronous = NORMAL');
+	sqlite.run('PRAGMA temp_store = MEMORY');
+	sqlite.run('PRAGMA cache_size = -16000');
 	sqlite.run('PRAGMA foreign_keys = ON');
 	sqlite.run('PRAGMA busy_timeout = 5000');
 	const db = drizzle(sqlite, { schema });

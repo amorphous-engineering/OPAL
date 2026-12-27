@@ -219,3 +219,16 @@ test('events.stats counts connected stream clients, starting at zero', async () 
 	expect(res.status).toBe(200);
 	expect(await res.json()).toEqual({ connectedClients: 0 });
 });
+
+test('a committed write publishes data_changed with its domain, while read-only POSTs do not', async () => {
+	const s = await setup();
+	await flushEvents();
+	const got: { type: string; data: Record<string, unknown> }[] = [];
+	const off = subscribe(null, (e) => got.push(e));
+	await s.call('POST', '/presence/heartbeat', { activity: 'Viewing' });
+	const res = await s.call('POST', '/notifications/read-all', {});
+	expect(res.status).toBe(200);
+	await flushEvents();
+	off();
+	expect(got.filter((e) => e.type === 'data_changed').map((e) => e.data)).toEqual([{ domain: 'notifications' }]);
+});

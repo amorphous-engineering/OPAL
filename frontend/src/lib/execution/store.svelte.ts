@@ -15,7 +15,7 @@
  */
 import { tick } from 'svelte';
 import { goto } from '$app/navigation';
-import type { ExecutionComment } from '@opal/shared';
+import type { ExecutionComment, ExecutionDocument as ApiExecutionDocument } from '@opal/shared';
 import { api, opal } from '#lib/api.js';
 import { toast, toastError } from '#lib/components/opal/index.js';
 import { onServerEvent } from '#lib/components/shell/events.js';
@@ -109,12 +109,24 @@ export class ExecutionStore implements DocController {
 	/** When this person's last step completed, and which it was. */
 	private advanced = { order: 0, at: -Infinity };
 
-	constructor(id: number, viewerId: number | null) {
+	constructor(
+		id: number,
+		viewerId: number | null,
+		initialDoc?: ApiExecutionDocument | null,
+		initialError?: string | null
+	) {
 		this.id = id;
 		this.viewerId = viewerId;
 		this.overrides = read(this.key('opened'), {});
 		this.drafts = read(this.key('draft'), {});
 		this.noteBodies = read(this.key('note'), {});
+		if (initialDoc) {
+			this.applyDocument(adaptDocument(initialDoc));
+			this.loading = false;
+		} else if (initialError) {
+			this.error = initialError;
+			this.loading = false;
+		}
 	}
 
 	/** Per person: on a shared bench computer, nobody signs what the last one typed. */
@@ -153,14 +165,15 @@ export class ExecutionStore implements DocController {
 
 	async start() {
 		this.stopped = false;
-		await this.refresh();
-		this.loading = false;
+		if (!this.doc && !this.error) {
+			await this.refresh();
+			this.loading = false;
+		}
 		// The person may have left while it loaded; nothing would stop what starts below.
 		if (this.stopped || this.error) return;
-		// The first poll sets the baseline signature. Take it now, so a hold raised in the first
-		// seconds (from another tab, say) reads as a change and not as where the page started.
-		await this.pollNow();
-		if (this.stopped) return;
+		this.connectEvents();
+		// Baseline state signature, comments and roster join run concurrently instead of serially.
+		void this.pollNow();
 		void this.loadComments();
 		opal.execution.join({ id: this.id }).catch(() => {});
 		this.pollTimer = setInterval(() => {
@@ -168,7 +181,6 @@ export class ExecutionStore implements DocController {
 		}, POLL_MS);
 		document.addEventListener('visibilitychange', this.onVisible);
 		window.addEventListener('pagehide', this.leave);
-		this.connectEvents();
 	}
 
 	stop() {
@@ -202,6 +214,8 @@ export class ExecutionStore implements DocController {
 	private connectEvents() {
 		this.offEvents = onServerEvent('*', (ev) => {
 			if (ev.data?.executionId !== this.id) return;
+			// Our own join() echoes user_joined immediately; skip the redundant second /state poll.
+			if (ev.type === 'user_joined' && ev.data?.userId === this.viewerId) return;
 			if (ev.type === 'execution_comment') void this.loadComments();
 			else this.pollNow();
 		});

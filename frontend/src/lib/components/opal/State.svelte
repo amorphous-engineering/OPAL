@@ -22,23 +22,21 @@
 	const draft = $derived(value?.toLowerCase() === 'draft');
 	const t = $derived(draft ? 'draft' : (tone ?? toneFor(value)));
 	const text = $derived(label ?? stateLabel(value));
+	const boxBase =
+		'inline-flex h-5 items-center border px-1.5 font-mono text-xs font-medium tracking-wide whitespace-nowrap';
+	const textBase = 'font-mono text-xs font-medium tracking-wide whitespace-nowrap';
+	const boxClass = $derived(
+		className
+			? cn(boxBase, toneBox[t], draft && 'border-dashed border-tan px-1.5', className)
+			: `${boxBase} ${toneBox[t]}${draft ? ' border-dashed border-tan' : ''}`
+	);
+	const plainClass = $derived(
+		className ? cn(textBase, toneText[t], className) : `${textBase} ${toneText[t]}`
+	);
 </script>
 
 {#if badge}
-	<span
-		class={cn(
-			'inline-flex h-5 items-center border px-1.5 font-mono text-xs font-medium tracking-wide whitespace-nowrap',
-			toneBox[t],
-			draft && 'border-dashed border-tan px-1.5',
-			className
-		)}>{text}</span
-	>
+	<span class={boxClass}>{text}</span>
 {:else}
-	<span
-		class={cn(
-			'font-mono text-xs font-medium tracking-wide whitespace-nowrap',
-			toneText[t],
-			className
-		)}>{text}</span
-	>
+	<span class={plainClass}>{text}</span>
 {/if}

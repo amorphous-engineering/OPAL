@@ -6,6 +6,7 @@
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { page } from '$app/state';
 	import { ACCOUNT_GROUP, NAV, PROJECTS_NAV, isActive } from '#lib/nav.js';
+	import { warmGroup, warmHref } from '#lib/preload.js';
 	import { cn } from '#lib/utils.js';
 
 	const groups = NAV.filter((g) => g.label !== ACCOUNT_GROUP);
@@ -25,17 +26,24 @@
 		<a
 			href="/"
 			class={cn(trigger, path === '/' && here)}
+			onpointerdown={() => warmHref('/')}
 			aria-current={path === '/' ? 'page' : undefined}>Overview</a
 		>
 		<!-- added by projects -->
 		<a
 			href={PROJECTS_NAV.href}
 			class={cn(trigger, isActive(path, PROJECTS_NAV.href) && here)}
+			onpointerdown={() => warmHref(PROJECTS_NAV.href)}
 			aria-current={isActive(path, PROJECTS_NAV.href) ? 'page' : undefined}>{PROJECTS_NAV.label}</a
 		>
 		{#each groups as g (g.label)}
-			<DropdownMenu.Root>
-				<DropdownMenu.Trigger class={cn(trigger, groupActive(g) && here)}>
+			{@const hrefs = g.items.map((i) => i.href)}
+			<DropdownMenu.Root onOpenChange={(open) => open && warmGroup(hrefs)}>
+				<DropdownMenu.Trigger
+					class={cn(trigger, groupActive(g) && here)}
+					onpointerenter={() => warmGroup(hrefs)}
+					onfocus={() => warmGroup(hrefs)}
+				>
 					{g.label}<CaretDown weight="bold" class="size-3" aria-hidden="true" />
 				</DropdownMenu.Trigger>
 				<DropdownMenu.Content align="start" class="min-w-40">
@@ -45,6 +53,7 @@
 								<a
 									href={item.href}
 									{...props}
+									onpointerdown={() => warmHref(item.href)}
 									class={cn(props.class as string, isActive(path, item.href) && 'text-info')}
 									aria-current={isActive(path, item.href) ? 'page' : undefined}>{item.label}</a
 								>

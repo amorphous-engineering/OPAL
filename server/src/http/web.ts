@@ -69,18 +69,24 @@ export function mountWeb(app: Hono, root?: string): void {
 			return c.json({ error: 'not_found', message: 'No such endpoint' }, 404);
 		}
 
-		const index = lookup('index.html');
-		const csp = index ? await shellCsp(index) : undefined;
 		const file = lookup(path);
 		if (file) {
-			const cache = path.startsWith('_app/immutable/') ? IMMUTABLE : 'no-cache';
+			if (path.startsWith('_app/immutable/')) {
+				return new Response(file, {
+					headers: { 'content-type': file.type, 'cache-control': IMMUTABLE }
+				});
+			}
+			const index = lookup('index.html');
+			const csp = index ? await shellCsp(index) : undefined;
 			return new Response(file, {
-				headers: { 'content-type': file.type, 'cache-control': cache, ...(csp && { 'content-security-policy': csp }) }
+				headers: { 'content-type': file.type, 'cache-control': 'no-cache', ...(csp && { 'content-security-policy': csp }) }
 			});
 		}
 		// Client routes never carry an extension, so a missing /x.js is a real 404.
 		if (path.split('/').pop()?.includes('.')) return c.text('Not found', 404);
 
+		const index = lookup('index.html');
+		const csp = index ? await shellCsp(index) : undefined;
 		if (!index || !csp) {
 			return c.text('Web client not built. Run `pnpm --filter frontend build`.', 503);
 		}

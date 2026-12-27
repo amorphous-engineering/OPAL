@@ -4,7 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { cn } from '#lib/utils.js';
-	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { warmHref } from '#lib/preload.js';
 	import EmptyLine from './EmptyLine.svelte';
 	import type { Column } from './types.js';
 
@@ -84,6 +84,22 @@
 		else goto(h);
 	}
 
+	// Row links use an sr-only anchor, so SvelteKit's built-in link hover preloader never sees
+	// pointer hover on the row itself. Preload only on intentional pointer movement (not a
+	// stationary cursor left over a freshly mounted table), or immediately on press/focus.
+	let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+	let hoveredHref: string | null = null;
+	function onRowMove(h: string | null | undefined) {
+		if (!h || hoveredHref === h) return;
+		hoveredHref = h;
+		clearTimeout(hoverTimer);
+		hoverTimer = setTimeout(() => warmHref(h), 35);
+	}
+	function onRowLeave(h: string | null | undefined) {
+		if (hoveredHref === h) hoveredHref = null;
+		clearTimeout(hoverTimer);
+	}
+
 	const keys = $derived(rows.map((r, i) => (rowKey ? rowKey(r) : i)));
 	const allSelected = $derived(
 		!!selected && keys.length > 0 && keys.every((k) => selected!.includes(k))
@@ -101,6 +117,24 @@
 
 	const clickable = $derived(!!href || !!onrowclick);
 	const alignClass = { left: 'text-left', right: 'text-right', center: 'text-center' };
+	// Precompute cell classes per column so rendering 50 rows x 10 columns does not invoke
+	// tailwind-merge 500 times on every table mount.
+	const cellClasses = $derived(
+		columns.map((col) =>
+			cn(
+				dense ? 'px-3 py-1' : 'px-3 py-1.5',
+				alignClass[col.align ?? 'left'],
+				col.mono && 'font-mono whitespace-nowrap tabular-nums',
+				col.class
+			)
+		)
+	);
+	const rowBaseClass = $derived(
+		clickable
+			? 'border-b border-border align-top cursor-pointer hover:bg-accent/60'
+			: 'border-b border-border align-top'
+	);
+	const selectedSet = $derived(selected ? new Set(selected) : null);
 </script>
 
 {#if !loading && rows.length === 0}
@@ -117,9 +151,11 @@
 				<tr class="border-b border-border bg-muted/60">
 					{#if selected}
 						<th scope="col" class="h-8 w-9 px-3">
-							<Checkbox
+							<input
+								type="checkbox"
+								class="size-4 cursor-pointer align-middle accent-foreground"
 								checked={allSelected}
-								onCheckedChange={(v) => toggleAll(!!v)}
+								onchange={(e) => toggleAll(e.currentTarget.checked)}
 								aria-label="Select all rows"
 							/>
 						</th>
@@ -168,35 +204,31 @@
 				{#each sorted as row, i (rowKey ? rowKey(row) : i)}
 					{@const h = href?.(row)}
 					{@const rk = rowKey ? rowKey(row) : i}
+					{@const extraRowClass = rowClass?.(row)}
 					<tr
-						class={cn(
-							'border-b border-border align-top',
-							clickable && 'cursor-pointer hover:bg-accent/60',
-							rowClass?.(row)
-						)}
+						class={extraRowClass ? cn(rowBaseClass, extraRowClass) : rowBaseClass}
 						onclick={(e) => clickable && activate(e, row)}
+						onpointermove={() => onRowMove(h)}
+						onpointerleave={() => onRowLeave(h)}
+						onpointerdown={() => warmHref(h)}
+						onfocus={() => warmHref(h)}
 						onkeydown={(e) => e.key === 'Enter' && clickable && activate(e, row)}
 						tabindex={clickable ? 0 : undefined}
 						data-href={h}
 					>
-						{#if selected}
+						{#if selectedSet}
 							<td class="w-9 px-3 py-1.5 align-middle">
-								<Checkbox
-									checked={selected.includes(rk)}
-									onCheckedChange={(v) => toggleRow(rk, !!v)}
+								<input
+									type="checkbox"
+									class="size-4 cursor-pointer align-middle accent-foreground"
+									checked={selectedSet.has(rk)}
+									onchange={(e) => toggleRow(rk, e.currentTarget.checked)}
 									aria-label="Select row"
 								/>
 							</td>
 						{/if}
 						{#each columns as col, ci (col.key)}
-							<td
-								class={cn(
-									dense ? 'px-3 py-1' : 'px-3 py-1.5',
-									alignClass[col.align ?? 'left'],
-									col.mono && 'font-mono whitespace-nowrap tabular-nums',
-									col.class
-								)}
-							>
+							<td class={cellClasses[ci]}>
 								{#if ci === 0 && h}
 									<a href={h} class="sr-only">Open</a>
 								{/if}

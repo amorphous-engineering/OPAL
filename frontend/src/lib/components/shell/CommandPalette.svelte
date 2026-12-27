@@ -7,6 +7,7 @@
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlass';
 	import { goto } from '$app/navigation';
 	import { opal } from '#lib/api.js';
+	import { warmHref } from '#lib/preload.js';
 	import type { SearchHit } from '@opal/shared';
 	import { NAV, PROJECTS_NAV } from '#lib/nav.js';
 
@@ -78,7 +79,10 @@
 	}
 
 	$effect(() => {
-		if (open) loadRecent();
+		if (open) {
+			loadRecent();
+			if (recent[0]) warmHref(recent[0].href);
+		}
 	});
 
 	$effect(() => {
@@ -95,13 +99,16 @@
 		timer = setTimeout(async () => {
 			try {
 				const r = await opal.platform.search.query({ q, limit: 5 });
-				if (mine === seq) results = r;
+				if (mine === seq) {
+					results = r;
+					if (r[0]) warmHref(r[0].href);
+				}
 			} catch {
 				if (mine === seq) results = [];
 			} finally {
 				if (mine === seq) searching = false;
 			}
-		}, 150);
+		}, 60);
 	});
 
 	function go(href: string, hit?: SearchResult) {
@@ -174,7 +181,11 @@
 		{#each grouped as g (g.type)}
 			<Command.Group heading={g.heading}>
 				{#each g.rows as r (r.entityType + r.id)}
-					<Command.Item value={`${r.entityType}-${r.id}`} onSelect={() => go(r.href, r)}>
+					<Command.Item
+						value={`${r.entityType}-${r.id}`}
+						onpointerenter={() => warmHref(r.href)}
+						onSelect={() => go(r.href, r)}
+					>
 						<!-- Grows to the row end: the vendored item's hidden check icon also takes ml-auto. -->
 						<span class="flex min-w-0 flex-1 items-baseline">
 							<span class="truncate">{r.label}</span>
@@ -192,7 +203,11 @@
 		{#if !needle && recent.length}
 			<Command.Group heading="RECENT">
 				{#each recent as r (r.href)}
-					<Command.Item value={`recent-${r.href}`} onSelect={() => go(r.href, r)}>
+					<Command.Item
+						value={`recent-${r.href}`}
+						onpointerenter={() => warmHref(r.href)}
+						onSelect={() => go(r.href, r)}
+					>
 						<!-- Grows to the row end: the vendored item's hidden check icon also takes ml-auto. -->
 						<span class="flex min-w-0 flex-1 items-baseline">
 							<span class="truncate">{r.label}</span>
@@ -219,7 +234,10 @@
 		{#if pageMatches.length}
 			<Command.Group heading="PAGES">
 				{#each pageMatches as p (p.href)}
-					<Command.Item value={`page-${p.href}`} onSelect={() => go(p.href)}>{p.label}</Command.Item
+					<Command.Item
+						value={`page-${p.href}`}
+						onpointerenter={() => warmHref(p.href)}
+						onSelect={() => go(p.href)}>{p.label}</Command.Item
 					>
 				{/each}
 			</Command.Group>

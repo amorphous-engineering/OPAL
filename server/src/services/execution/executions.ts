@@ -12,11 +12,12 @@ import {
 	now,
 	parseQty
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 import { personRefs } from '../org/people.ts';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
+	adhocStep,
 	designatorSequence,
 	execution,
 	executionClosure,
@@ -43,7 +44,7 @@ import { versionForExecution } from '../procedures/versions.ts';
 import { holdState } from './holds.ts';
 import { reserveOutput } from './material.ts';
 import { claimsFor } from './presence.ts';
-import { ACTIVE, type ExecutionRow, type Model, executionRow, isActive, loadModel, progress } from './model.ts';
+import { ACTIVE, type ExecutionRow, type Model, executionRow, isActive, isTerminal, loadModel, progress } from './model.ts';
 import { stepStates, userNames } from './present.ts';
 
 const iso = (v: string | null | undefined) => (v ? new Date(v).toISOString() : null);
@@ -70,6 +71,7 @@ const lastActionSql = sql<string>`COALESCE(NULLIF(MAX(
 
 function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 	if (!rows.length) return [];
+	const execIds = rows.map((r) => r.id);
 	const projects = projectRefs(db, rows.map((r) => r.projectId));
 	const procs = new Map(
 		db
@@ -79,28 +81,163 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			.all()
 			.map((p) => [p.id, p])
 	);
-	const versions = new Map(
-		db
-			.select({ id: procedureVersion.id, n: procedureVersion.versionNumber })
-			.from(procedureVersion)
-			.where(inArray(procedureVersion.id, [...new Set(rows.map((r) => r.versionId))]))
-			.all()
-			.map((v) => [v.id, v.n])
+	const versionRows = db
+		.select({ id: procedureVersion.id, n: procedureVersion.versionNumber, content: procedureVersion.content })
+		.from(procedureVersion)
+		.where(inArray(procedureVersion.id, [...new Set(rows.map((r) => r.versionId))]))
+		.all();
+	// Precompute per-version snapshot step metadata once across all executions sharing a version.
+	const versionMeta = new Map(
+		versionRows.map((v) => {
+			const steps = v.content.steps;
+			const hasChildren = new Set(steps.map((s) => s.parentId).filter((x): x is number => x !== null));
+			const byStepId = new Map(steps.map((s) => [s.id, s]));
+			return [v.id, { n: v.n, hasChildren, byStepId }];
+		})
 	);
 	const names = userNames(db, rows.map((r) => r.createdById));
 	const lastActions = new Map(
 		db
 			.select({ id: execution.id, at: lastActionSql })
 			.from(execution)
-			.where(inArray(execution.id, rows.map((r) => r.id)))
+			.where(inArray(execution.id, execIds))
 			.all()
 			.map((r) => [r.id, r.at])
 	);
+
+	// Bulk-load step executions and adhoc steps for all rows on this page.
+	const stepsByExec = new Map<number, (typeof stepExecution.$inferSelect)[]>();
+	for (const s of db.select().from(stepExecution).where(inArray(stepExecution.executionId, execIds)).all()) {
+		let arr = stepsByExec.get(s.executionId);
+		if (!arr) stepsByExec.set(s.executionId, (arr = []));
+		arr.push(s);
+	}
+	const adhocsByExec = new Map<number, (typeof adhocStep.$inferSelect)[]>();
+	for (const a of db.select().from(adhocStep).where(inArray(adhocStep.executionId, execIds)).all()) {
+		let arr = adhocsByExec.get(a.executionId);
+		if (!arr) adhocsByExec.set(a.executionId, (arr = []));
+		arr.push(a);
+	}
+
+	const activeIds = rows.filter(isActive).map((r) => r.id);
+	const holdsByExec = new Map<number, string[]>();
+	const claimsByExec = new Map<number, (typeof executionParticipant.$inferSelect)[]>();
+	if (activeIds.length) {
+		for (const h of db
+			.select({ executionId: issue.executionId, issueNumber: issue.issueNumber })
+			.from(issue)
+			.where(and(inArray(issue.executionId, activeIds), blockingSql))
+			.orderBy(asc(issue.id))
+			.all()) {
+			if (h.executionId === null) continue;
+			let arr = holdsByExec.get(h.executionId);
+			if (!arr) holdsByExec.set(h.executionId, (arr = []));
+			arr.push(h.issueNumber);
+		}
+		for (const p of db
+			.select()
+			.from(executionParticipant)
+			.where(and(inArray(executionParticipant.executionId, activeIds), isNotNull(executionParticipant.focusStepId)))
+			.all()) {
+			let arr = claimsByExec.get(p.executionId);
+			if (!arr) claimsByExec.set(p.executionId, (arr = []));
+			arr.push(p);
+		}
+	}
+
+	const claimantIds: number[] = [];
+	for (const list of claimsByExec.values()) for (const p of list) claimantIds.push(p.userId);
+	const claimNames = claimantIds.length ? personRefs(db, claimantIds) : new Map();
+
 	return rows.map((e) => {
-		const m = loadModel(db, e.id);
-		const prog = progress(m);
-		const held = isActive(e) ? holdState(db, m).all.map((i) => i.issueNumber) : [];
-		const claimNames = personRefs(db, claimsFor(db, m).map((c) => c.userId));
+		const vm = versionMeta.get(e.versionId);
+		const states = stepsByExec.get(e.id) ?? [];
+		const adhocs = adhocsByExec.get(e.id) ?? [];
+		const adhocHasChildren = new Set(adhocs.map((a) => a.parentId).filter((x): x is number => x !== null));
+		const adhocById = new Map(adhocs.map((a) => [a.id, a]));
+		const seOfTemplate = new Map<number, (typeof stepExecution.$inferSelect)>();
+		const seOfAdhoc = new Map<number, (typeof stepExecution.$inferSelect)>();
+		const stateById = new Map<number, (typeof stepExecution.$inferSelect)>();
+		for (const s of states) {
+			stateById.set(s.id, s);
+			if (s.stepId !== null) seOfTemplate.set(s.stepId, s);
+			if (s.adhocStepId !== null) seOfAdhoc.set(s.adhocStepId, s);
+		}
+
+		// Match progress(m): leaf rows that are neither contingency nor unreleased draft redlines.
+		let done = 0;
+		let total = 0;
+		if (vm) {
+			for (const s of vm.byStepId.values()) {
+				const se = seOfTemplate.get(s.id);
+				if (!se || vm.hasChildren.has(s.id) || s.isContingency) continue;
+				total++;
+				if (isTerminal(se.status)) done++;
+			}
+		}
+		for (const a of adhocs) {
+			const se = seOfAdhoc.get(a.id);
+			if (!se || adhocHasChildren.has(a.id)) continue;
+			const host = a.parentId === null ? a : adhocById.get(a.parentId);
+			if (host?.releasedAt == null) continue;
+			total++;
+			if (isTerminal(se.status)) done++;
+		}
+
+		// Match claimsFor(db, m): resolve each claimed step to its OP, skip terminal OPs.
+		const working: ExecutionRowOut['working'] = [];
+		const rawClaims = claimsByExec.get(e.id);
+		if (rawClaims && isActive(e)) {
+			rawClaims.sort((a, b) => (a.focusedAt ?? '').localeCompare(b.focusedAt ?? ''));
+			for (const p of rawClaims) {
+				const se = stateById.get(p.focusStepId!);
+				if (!se) continue;
+				let opSe = se;
+				let opNumber: string | null = null;
+				if (se.stepId !== null && vm) {
+					const snap = vm.byStepId.get(se.stepId);
+					if (!snap) continue;
+					if (snap.level === 0 || snap.parentId === null) {
+						opNumber = snap.number;
+					} else {
+						const parentSnap = vm.byStepId.get(snap.parentId);
+						const parentSe = seOfTemplate.get(snap.parentId);
+						if (parentSnap && parentSe) {
+							opSe = parentSe;
+							opNumber = parentSnap.number;
+						} else {
+							opNumber = snap.number;
+						}
+					}
+				} else if (se.adhocStepId !== null) {
+					const a = adhocById.get(se.adhocStepId);
+					if (!a) continue;
+					if (a.parentId === null) {
+						opNumber = a.number;
+					} else {
+						const parentA = adhocById.get(a.parentId);
+						const parentSe = seOfAdhoc.get(a.parentId);
+						if (parentA && parentSe) {
+							opSe = parentSe;
+							opNumber = parentA.number;
+						} else {
+							opNumber = a.number;
+						}
+					}
+				} else {
+					continue;
+				}
+				if (isTerminal(opSe.status)) continue;
+				const person = claimNames.get(p.userId);
+				working.push({
+					userId: p.userId,
+					name: person?.name ?? null,
+					avatarUrl: person?.avatarUrl ?? null,
+					stepNumber: opNumber
+				});
+			}
+		}
+
 		return {
 			id: e.id,
 			woNumber: e.woNumber,
@@ -110,7 +247,7 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			procedureNumber: procs.get(e.procedureId)!.templateNumber,
 			procedureName: procs.get(e.procedureId)!.name,
 			versionId: e.versionId,
-			versionNumber: versions.get(e.versionId) ?? 0,
+			versionNumber: vm?.n ?? 0,
 			status: e.status,
 			priority: e.priority,
 			createdAt: e.createdAt,
@@ -120,15 +257,10 @@ function presentRows(db: Db, rows: ExecutionRow[]): ExecutionRowOut[] {
 			scheduledStartAt: e.scheduledStartAt,
 			targetCompletionAt: e.targetCompletionAt,
 			createdBy: e.createdById === null ? null : (names.get(e.createdById) ?? null),
-			progressDone: prog.done,
-			progressTotal: prog.total,
-			heldBy: held,
-			working: claimsFor(db, m).map((c) => ({
-				userId: c.userId,
-				name: claimNames.get(c.userId)?.name ?? null,
-				avatarUrl: claimNames.get(c.userId)?.avatarUrl ?? null,
-				stepNumber: m.byId.get(c.stepId)?.number ?? null
-			}))
+			progressDone: done,
+			progressTotal: total,
+			heldBy: isActive(e) ? (holdsByExec.get(e.id) ?? []) : [],
+			working
 		};
 	});
 }

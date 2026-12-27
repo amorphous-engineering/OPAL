@@ -26,13 +26,19 @@ export function timeMode(): 'local' | 'utc' {
 	return session.user?.time_display === 'utc' ? 'utc' : 'local';
 }
 
+const zoneFormatter = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' });
+const zoneByOffset = new Map<number, string>();
+
 /** The browser's short zone name (EDT, CET, GMT+2), or UTC. */
 export function zoneLabel(at: Date = new Date()): string {
 	if (timeMode() === 'utc') return 'UTC';
-	const part = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
-		.formatToParts(at)
-		.find((p) => p.type === 'timeZoneName');
-	return part?.value ?? 'local';
+	const offset = at.getTimezoneOffset();
+	const cached = zoneByOffset.get(offset);
+	if (cached !== undefined) return cached;
+	const part = zoneFormatter.formatToParts(at).find((p) => p.type === 'timeZoneName');
+	const label = part?.value ?? 'local';
+	zoneByOffset.set(offset, label);
+	return label;
 }
 
 /** Calendar and clock fields of an instant in the chosen zone. */
@@ -186,11 +192,27 @@ export function qtyLeft(required: number, done: number[]): number {
 	return Number(formatQty(Math.max(0, left) as Qty));
 }
 
+const moneyFormatters = new Map<string, Intl.NumberFormat>();
+
+function currencyFormatter(currency: string, maxFraction?: number): Intl.NumberFormat {
+	const key = maxFraction ? `${currency}:${maxFraction}` : currency;
+	let fmt = moneyFormatters.get(key);
+	if (!fmt) {
+		fmt = new Intl.NumberFormat(undefined, {
+			style: 'currency',
+			currency,
+			...(maxFraction ? { minimumFractionDigits: 2, maximumFractionDigits: maxFraction } : {})
+		});
+		moneyFormatters.set(key, fmt);
+	}
+	return fmt;
+}
+
 export function money(value: number | string | null | undefined, currency = 'USD'): string {
 	if (value === null || value === undefined || value === '') return '—';
 	const n = Number(value);
 	if (Number.isNaN(n)) return String(value);
-	return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(n);
+	return currencyFormatter(currency).format(n);
 }
 
 /** A unit price: two decimals, up to four when the price has them ($0.0425, never $0.04). */ // added by QA
@@ -198,12 +220,7 @@ export function unitMoney(value: number | string | null | undefined, currency = 
 	if (value === null || value === undefined || value === '') return '—';
 	const n = Number(value);
 	if (Number.isNaN(n)) return String(value);
-	return new Intl.NumberFormat(undefined, {
-		style: 'currency',
-		currency,
-		minimumFractionDigits: 2,
-		maximumFractionDigits: 4
-	}).format(n);
+	return currencyFormatter(currency, 4).format(n);
 }
 
 /** snake_case / enum values → UPPER WORDS for state text. */

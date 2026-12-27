@@ -23,6 +23,7 @@ import { browserHost } from './auth/host-guard.ts';
 import { requireScope } from './auth/scope.ts';
 import { type Actor, type CookieJar, type Ctx, type RequestInfo } from './context.ts';
 import { holdsGate } from './services/org/gates.ts';
+import { publish } from './services/platform/events.ts';
 import { canonicalInput, displayOutput } from './numbers.ts';
 import { numbersFor } from './services/org/project.ts';
 import type { Db } from './db/client.ts';
@@ -96,6 +97,25 @@ function recordCall(name: string): void {
 	appendFileSync(coverageFile, `${name}\n`);
 }
 
+/**
+ * POST operations that never write to SQLite: skip the write transaction queue and never
+ * broadcast a data_changed cache invalidation.
+ */
+const READ_ONLY_POST_OPS = new Set(['presence.heartbeat', 'parts.numbersIn']);
+
+/**
+ * Operations whose writes only touch ephemeral presence or sign-in sessions and do not alter
+ * cached read views for other pages or users.
+ */
+const SILENT_WRITE_OPS = new Set([
+	'execution.join',
+	'execution.leave',
+	'auth.login',
+	'auth.logout',
+	'auth.passkey.loginBegin',
+	'auth.passkey.loginFinish'
+]);
+
 export async function runOp<C extends OpContract>(
 	impl: Impl<C>,
 	db: Db,
@@ -103,11 +123,11 @@ export async function runOp<C extends OpContract>(
 	rawInput: unknown,
 	/** Reads the actor again from the same credential. A write asks once it holds the queue. */
 	actorNow: () => Actor | Promise<Actor>,
-	http?: { cookies: CookieJar; request: RequestInfo }
+	http?: { cookies: CookieJar; request: RequestInfo; accessChecked?: boolean }
 ): Promise<OpOutput<C>> {
 	const { contract } = impl;
 	recordCall(contract.name);
-	checkAccess(db, contract, actor);
+	if (!http?.accessChecked) checkAccess(db, contract, actor);
 	const codec = numbersFor(db);
 	try {
 		const out = await execute(impl, db, actor, canonicalInput(rawInput, codec), actorNow, http);
@@ -149,6 +169,9 @@ async function execute<C extends OpContract>(
 				checkAccess(db, contract, ctx.actor);
 				const out = await fn();
 				db.run(sql`COMMIT`);
+				if (!SILENT_WRITE_OPS.has(contract.name)) {
+					publish({ type: 'data_changed', data: { domain: contract.name.split('.')[0]! } });
+				}
 				return out;
 			} catch (e) {
 				db.run(sql`ROLLBACK`);
@@ -161,7 +184,7 @@ async function execute<C extends OpContract>(
 		ctx.write = async (fn) => fn();
 	}
 	const exec = async () => contract.output.parse(await impl.handler(ctx, parsed.data as z.output<C['input']>)) as OpOutput<C>;
-	if (contract.method === 'GET' || impl.verifyFirst) return exec();
+	if (contract.method === 'GET' || impl.verifyFirst || READ_ONLY_POST_OPS.has(contract.name)) return exec();
 	return transaction(exec);
 }
 
@@ -214,7 +237,8 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 					userAgent: hc.req.header('user-agent') ?? null,
 					ip: clientIp(hc),
 					host: browserHost(hc)
-				}
+				},
+				accessChecked: true
 			});
 			if (c.produces) {
 				const headers: Record<string, string> = { 'content-type': `${c.produces}; charset=utf-8` };

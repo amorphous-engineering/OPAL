@@ -21,6 +21,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { cn } from '#lib/utils.js';
 	import { ProcedureDocument } from '#lib/components/procedure-doc/index.js';
+	import type { ExecutionDocument as ApiExecutionDocument } from '@opal/shared';
 	import { session } from '#lib/session.svelte.js';
 	import { ExecutionStore } from '#lib/execution/store.svelte.js';
 	import CloseShortPanel from './CloseShortPanel.svelte';
@@ -33,10 +34,18 @@
 	import MaterialPanel from './MaterialPanel.svelte';
 	import RedlineForm from './RedlineForm.svelte';
 
-	let { id }: { id: number } = $props();
+	let {
+		id,
+		initialDoc = null,
+		initialError = null
+	}: {
+		id: number;
+		initialDoc?: ApiExecutionDocument | null;
+		initialError?: string | null;
+	} = $props();
 
 	// svelte-ignore state_referenced_locally
-	const store = new ExecutionStore(id, session.user?.id ?? null);
+	const store = new ExecutionStore(id, session.user?.id ?? null, initialDoc, initialError);
 
 	onMount(() => {
 		store.start().then(() => {

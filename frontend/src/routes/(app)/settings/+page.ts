@@ -12,22 +12,19 @@ export const load: PageLoad = async ({ parent, fetch }) => {
 	const http = api.using(fetch);
 	const org = opal.using(fetch).org;
 
-	// --- org: organization, roles, directory, system, agent ---
-	const [organization, system, agent, roles, people] = await Promise.all([
-		orNull(org.settings.get({})),
-		org.settings.system({}),
-		org.settings.agentActivation({}),
-		orNull(org.roles.list({})),
-		orNull(org.users.directory({}))
-	]);
-
-	// --- other areas: sign-in (auth), lifecycle (reports) ---
-	const [signIn, auth, lifecycle, plugins] = await Promise.all([
-		optional(http.get<SignInConfig>('/auth/config')),
-		user.is_admin ? optional(http.get<AuthSettings>('/settings/auth')) : Promise.resolve(null),
-		optional(opal.using(fetch).reports.lifecycle.get({})), // added by reports
-		user.is_admin ? optional(opal.using(fetch).plugins.list({})) : Promise.resolve(null)
-	]);
+	// Fetch org and cross-area settings in one parallel batch rather than two sequential rounds.
+	const [organization, system, agent, roles, people, signIn, auth, lifecycle, plugins] =
+		await Promise.all([
+			orNull(org.settings.get({})),
+			org.settings.system({}),
+			org.settings.agentActivation({}),
+			orNull(org.roles.list({})),
+			orNull(org.users.directory({})),
+			optional(http.get<SignInConfig>('/auth/config')),
+			user.is_admin ? optional(http.get<AuthSettings>('/settings/auth')) : Promise.resolve(null),
+			optional(opal.using(fetch).reports.lifecycle.get({})), // added by reports
+			user.is_admin ? optional(opal.using(fetch).plugins.list({})) : Promise.resolve(null)
+		]);
 
 	return {
 		organization,

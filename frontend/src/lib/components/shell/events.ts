@@ -10,6 +10,7 @@
  *   const off = onServerEvent('notification', () => refresh());
  */
 import type { OpalEvent } from '@opal/shared';
+import { invalidateDomain, setStreamLive } from '#lib/cache.js';
 
 type Handler = (event: OpalEvent) => void;
 
@@ -20,6 +21,7 @@ let source: EventSource | undefined;
 const RETRY_MS = 5_000;
 
 function close() {
+	setStreamLive(false);
 	source?.close();
 	source = undefined;
 }
@@ -33,8 +35,12 @@ function open() {
 	if (source || typeof EventSource === 'undefined' || document.visibilityState === 'hidden') return;
 	const es = new EventSource('/api/events/stream');
 	source = es;
-	es.onopen = () => streamWatchers.forEach((fn) => fn(true));
+	es.onopen = () => {
+		setStreamLive(true);
+		streamWatchers.forEach((fn) => fn(true));
+	};
 	es.onerror = () => {
+		setStreamLive(false);
 		streamWatchers.forEach((fn) => fn(false));
 		if (es.readyState !== EventSource.CLOSED || source !== es) return;
 		source = undefined;
@@ -48,6 +54,10 @@ function open() {
 			event = JSON.parse(m.data);
 		} catch {
 			return;
+		}
+		if (event.type === 'data_changed') {
+			const domain = typeof event.data?.domain === 'string' ? event.data.domain : '*';
+			invalidateDomain(domain);
 		}
 		for (const type of [event.type, '*']) for (const fn of handlers.get(type) ?? []) fn(event);
 	};
