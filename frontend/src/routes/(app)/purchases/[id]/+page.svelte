@@ -74,6 +74,15 @@
 	let amendOpen = $state(false);
 	let amendTarget = $state<PurchaseLine | null>(null);
 
+	// A dialog belongs to the order it opened on: Back to another order closes it.
+	$effect(() => {
+		void po.id;
+		lineOpen = false;
+		editLine = null;
+		amendOpen = false;
+		amendTarget = null;
+	});
+
 	const refresh = () => invalidateAll();
 
 	function addLine() {
@@ -247,148 +256,152 @@
 	{/snippet}
 </PageHeader>
 
-<div
-	class={cn(
-		'grid grid-cols-1 gap-4 p-4 xl:grid-cols-[minmax(0,30rem)_minmax(0,1fr)]',
-		draft && '[&_section]:border-dashed'
-	)}
->
-	<div class="grid min-w-0 grid-cols-1 content-start gap-4">
-		<Section title="ORDER">
-			<DetailTable>
-				<DetailRow label="Reference" value={po.reference} mono />
-				<EditableRow
-					label="Supplier"
-					type="select"
-					value={po.supplierId != null ? String(po.supplierId) : ''}
-					options={supplierOptions}
-					editable={editing && draft}
-					onsave={(v) => patch(v ? { supplierId: Number(v) } : {})}
-				>
-					{#snippet display()}
-						{#if po.supplierId != null}
-							<a href={`/suppliers/${po.supplierId}`} class="text-info hover:underline"
-								>{po.supplierName}</a
-							>
-						{:else}
-							{po.supplierName}
-						{/if}
-					{/snippet}
-				</EditableRow>
-				<EditableRow
-					label="Supplier ref"
-					mono
-					value={po.supplierReference}
-					editable={editing}
-					maxlength={100}
-					onsave={(v) => patch({ supplierReference: v })}
-				/>
-				<EditableRow
-					label="Target date"
-					type="date"
-					mono
-					value={po.targetDate}
-					editable={editing}
-					onsave={(v) => patch({ targetDate: v })}
-				>
-					{#snippet display()}
-						{#if po.targetDate}
-							<span class={po.isOverdue ? 'text-error' : ''}>{po.targetDate}</span>
-						{:else}
-							<span class="text-quiet">—</span>
-						{/if}
-					{/snippet}
-				</EditableRow>
-				<EditableRow
-					label="Destination"
-					value={po.destination}
-					editable={editing}
-					list="po-destinations"
-					maxlength={255}
-					onsave={(v) => patch({ destination: v })}
-				/>
-				<EditableRow
-					label="Notes"
-					type="textarea"
-					value={po.notes}
-					editable={editingNotes}
-					onsave={(v) => patch({ notes: v })}
-				/>
-				<DetailRow label="Created">
-					<Timestamp value={po.createdAt} />
-					{#if po.createdByName}<span class="ml-2 text-muted-foreground">{po.createdByName}</span
-						>{/if}
-				</DetailRow>
-				{#if po.orderedAt}
-					<DetailRow label="Placed">
-						<Timestamp value={po.orderedAt} />
-						{#if placed?.userName}<span class="ml-2 text-muted-foreground">{placed.userName}</span
+<!-- Re-created per order, so text typed on one order is never on the next. -->
+{#key po.id}
+	<div
+		class={cn(
+			'grid grid-cols-1 gap-4 p-4 xl:grid-cols-[minmax(0,30rem)_minmax(0,1fr)]',
+			draft && '[&_section]:border-dashed'
+		)}
+	>
+		<div class="grid min-w-0 grid-cols-1 content-start gap-4">
+			<Section title="ORDER">
+				<DetailTable>
+					<DetailRow label="Reference" value={po.reference} mono />
+					<EditableRow
+						label="Supplier"
+						type="select"
+						value={po.supplierId != null ? String(po.supplierId) : ''}
+						options={supplierOptions}
+						editable={editing && draft}
+						onsave={(v) => patch(v ? { supplierId: Number(v) } : {})}
+					>
+						{#snippet display()}
+							{#if po.supplierId != null}
+								<a href={`/suppliers/${po.supplierId}`} class="text-info hover:underline"
+									>{po.supplierName}</a
+								>
+							{:else}
+								{po.supplierName}
+							{/if}
+						{/snippet}
+					</EditableRow>
+					<EditableRow
+						label="Supplier ref"
+						mono
+						value={po.supplierReference}
+						editable={editing}
+						maxlength={100}
+						onsave={(v) => patch({ supplierReference: v })}
+					/>
+					<EditableRow
+						label="Target date"
+						type="date"
+						mono
+						value={po.targetDate}
+						editable={editing}
+						onsave={(v) => patch({ targetDate: v })}
+					>
+						{#snippet display()}
+							{#if po.targetDate}
+								<span class={po.isOverdue ? 'text-error' : ''}>{po.targetDate}</span>
+							{:else}
+								<span class="text-quiet">—</span>
+							{/if}
+						{/snippet}
+					</EditableRow>
+					<EditableRow
+						label="Destination"
+						value={po.destination}
+						editable={editing}
+						list="po-destinations"
+						maxlength={255}
+						onsave={(v) => patch({ destination: v })}
+					/>
+					<EditableRow
+						label="Notes"
+						type="textarea"
+						value={po.notes}
+						editable={editingNotes}
+						onsave={(v) => patch({ notes: v })}
+					/>
+					<DetailRow label="Created">
+						<Timestamp value={po.createdAt} />
+						{#if po.createdByName}<span class="ml-2 text-muted-foreground">{po.createdByName}</span
 							>{/if}
 					</DetailRow>
-				{/if}
-				{#if po.receivedAt}
-					<DetailRow label="Received">
-						<Timestamp value={po.receivedAt} />
-						{#if po.receivedByName}<span class="ml-2 text-muted-foreground"
-								>{po.receivedByName}</span
-							>{/if}
-					</DetailRow>
-				{/if}
-				{#if closing}
-					<DetailRow label={po.status === 'cancelled' ? 'Cancelled' : 'Closed short'}>
-						<Timestamp value={closing.at} />
-						{#if closing.userName}<span class="ml-2 text-muted-foreground">{closing.userName}</span
-							>{/if}
-						{#if po.closedReason}<div>{po.closedReason}</div>{/if}
-					</DetailRow>
-				{/if}
-			</DetailTable>
-			<datalist id="po-destinations">
-				{#each data.locations as l (l)}<option value={l}></option>{/each}
-			</datalist>
-		</Section>
+					{#if po.orderedAt}
+						<DetailRow label="Placed">
+							<Timestamp value={po.orderedAt} />
+							{#if placed?.userName}<span class="ml-2 text-muted-foreground">{placed.userName}</span
+								>{/if}
+						</DetailRow>
+					{/if}
+					{#if po.receivedAt}
+						<DetailRow label="Received">
+							<Timestamp value={po.receivedAt} />
+							{#if po.receivedByName}<span class="ml-2 text-muted-foreground"
+									>{po.receivedByName}</span
+								>{/if}
+						</DetailRow>
+					{/if}
+					{#if closing}
+						<DetailRow label={po.status === 'cancelled' ? 'Cancelled' : 'Closed short'}>
+							<Timestamp value={closing.at} />
+							{#if closing.userName}<span class="ml-2 text-muted-foreground"
+									>{closing.userName}</span
+								>{/if}
+							{#if po.closedReason}<div>{po.closedReason}</div>{/if}
+						</DetailRow>
+					{/if}
+				</DetailTable>
+				<datalist id="po-destinations">
+					{#each data.locations as l (l)}<option value={l}></option>{/each}
+				</datalist>
+			</Section>
 
-		<AttachmentsSection
-			purchaseId={po.id}
-			attachments={data.attachments}
-			removable={po.status === 'draft'}
-			onchanged={refresh}
-		/>
-	</div>
-
-	<div class="grid min-w-0 grid-cols-1 content-start gap-4">
-		<PoLines
-			purchase={po}
-			{editing}
-			onadd={addLine}
-			onedit={changeLine}
-			onremove={removeLine}
-			onamend={amend}
-			oncancel={cancelLine}
-		/>
-
-		{#if canReceive || data.received.length > 0}
-			<ReceiveSection
-				purchase={po}
-				received={data.received}
-				receiving={canReceive}
-				locations={data.locations}
-				onreceived={refresh}
+			<AttachmentsSection
+				purchaseId={po.id}
+				attachments={data.attachments}
+				removable={po.status === 'draft'}
+				onchanged={refresh}
 			/>
-		{/if}
+		</div>
 
-		<ExpensesSection
-			purchaseId={po.id}
-			expenses={data.expenses}
-			canAdd={live || po.status === 'received' || (po.status === 'closed_short' && anyReceived)}
-			canRemove={editing && draft}
-			canStrike={!draft}
-			onchanged={refresh}
-		/>
+		<div class="grid min-w-0 grid-cols-1 content-start gap-4">
+			<PoLines
+				purchase={po}
+				{editing}
+				onadd={addLine}
+				onedit={changeLine}
+				onremove={removeLine}
+				onamend={amend}
+				oncancel={cancelLine}
+			/>
 
-		{#if po.orderedAt}<PoHistory changes={po.changes} />{/if}
+			{#if canReceive || data.received.length > 0}
+				<ReceiveSection
+					purchase={po}
+					received={data.received}
+					receiving={canReceive}
+					locations={data.locations}
+					onreceived={refresh}
+				/>
+			{/if}
+
+			<ExpensesSection
+				purchaseId={po.id}
+				expenses={data.expenses}
+				canAdd={live || po.status === 'received' || (po.status === 'closed_short' && anyReceived)}
+				canRemove={editing && draft}
+				canStrike={!draft}
+				onchanged={refresh}
+			/>
+
+			{#if po.orderedAt}<PoHistory changes={po.changes} />{/if}
+		</div>
 	</div>
-</div>
+{/key}
 
 <LineDialog
 	bind:open={lineOpen}
