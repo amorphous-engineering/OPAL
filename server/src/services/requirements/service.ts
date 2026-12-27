@@ -568,14 +568,16 @@ function requirePart(ctx: Pick<Ctx, 'db'>, partId: number) {
 export function forPart(ctx: Ctx, partId: number): PartLink[] {
 	requirePart(ctx, partId);
 	const links = ctx.db
-		.select({ id: partRequirement.id, reqNumber: requirement.reqNumber })
+		.select({ id: partRequirement.id, reqNumber: requirement.reqNumber, state: requirement.lifecycleState })
 		.from(partRequirement)
 		.innerJoin(requirement, eq(requirement.id, partRequirement.requirementId))
 		.where(eq(partRequirement.partId, partId))
 		.orderBy(asc(requirement.revision))
 		.all();
-	// One row per requirement: its newest link. Older links stand on their own revision's page.
-	return linkOut(ctx, [...new Map(links.map((x) => [x.reqNumber, x.id])).values()]);
+	// One row per requirement: its newest live link, so a cancelled draft does not hide the baseline
+	// still in force. With none live, the newest one. Older links stand on their own revision's page.
+	const live = links.filter((x) => (LIVE as readonly string[]).includes(x.state));
+	return linkOut(ctx, [...new Map([...links, ...live].map((x) => [x.reqNumber, x.id])).values()]);
 }
 
 export function assign(ctx: Ctx, input: { partId: number; reqNumber: string; notes?: string | null }): PartLink {

@@ -701,7 +701,7 @@ export const requirements = {
 		name: 'requirements.forPart',
 		method: 'GET',
 		path: '/requirements/parts/:partId',
-		summary: 'Requirements linked to a part, one row per requirement: the link on its newest revision.',
+		summary: 'Requirements linked to a part, one row per requirement: the link on its newest live revision, or on its newest one when none is live.',
 		input: z.object({ partId: zId }),
 		output: z.array(zRequirementPartRequirement),
 		access: 'signed-in',

@@ -991,6 +991,23 @@ describe('a revision that baselines takes over from the one it supersedes', () =
 			expect(again.body.error).toBe('duplicate');
 		});
 
+		test('does not hide the allocation on the baseline in force from the part page', async () => {
+			const { call, mkPart, baseline, r1 } = await struck();
+			const r3 = (await call('POST', `/requirements/${r1.id}/revise`)).body;
+			const other = mkPart('Flange', 'P-2');
+			const path = `/requirements/parts/${other.id}`;
+			await call('POST', path, { reqNumber: r1.reqNumber });
+			await call('POST', `/requirements/${r3.id}/cancel`, { reason: 'wrong direction' });
+			const shown = async () => (await call('GET', path)).body.map((x: any) => [x.revision, x.lifecycleState, x.status]);
+			expect(await shown()).toEqual([[3, 'cancelled', 'open']]);
+			const again = (await call('POST', path, { reqNumber: r1.reqNumber })).body;
+			await call('POST', `/requirements/allocations/${again.id}/verify`, {});
+			expect(await shown()).toEqual([[1, 'baselined', 'verified']]);
+			const r4 = (await call('POST', `/requirements/${r1.id}/revise`)).body;
+			await baseline(r4.id);
+			expect(await shown()).toEqual([[4, 'baselined', 'open']]);
+		});
+
 		test('lets the baseline in force be revised again, and keeps its own revision number', async () => {
 			const { call, r1, r2 } = await struck();
 			const r3 = await call('POST', `/requirements/${r1.id}/revise`);
