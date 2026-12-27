@@ -13,6 +13,8 @@
  *    or they close it (persisted per execution). A step with values typed in stays open.
  *  - Presence is the explicit claim. Focus (keyboard cursor) is local only.
  */
+import { tick } from 'svelte';
+import { goto } from '$app/navigation';
 import type { ExecutionComment } from '@opal/shared';
 import { api, opal } from '#lib/api.js';
 import { toast, toastError } from '#lib/components/opal/index.js';
@@ -888,7 +890,13 @@ export class ExecutionStore implements DocController {
 			}
 			return ids;
 		},
-		showEvidence: (step) => {
+		showEvidence: async (step) => {
+			// The files are on the DETAILS tab, which the document tab does not draw.
+			// eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, not reactive state
+			const url = new URL(location.href);
+			url.searchParams.set('tab', 'details');
+			await goto(url, { replace: true, reset: false });
+			await tick();
 			const el = document.getElementById(`evidence-${step.order}`);
 			el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 			this.pulse = -step.order;
