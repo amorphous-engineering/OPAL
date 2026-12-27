@@ -902,6 +902,22 @@ describe('realized and closed risks are not edited by default', () => {
 		]);
 	});
 
+	test('a correction does not change the rationale that a person signed', async () => {
+		const t = await setup();
+		const r = await ready(t);
+		await t.call('POST', `/risks/${r.id}/accept`, {});
+		const signed = (await t.call('GET', `/risks/${r.id}`)).body.acceptanceRationale;
+		const i = await t.mkIssue('It happened');
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id, note: 'it leaked' });
+		const x = await t.call('POST', `/risks/${r.id}/correct`, { acceptanceRationale: 'Not known', reason: 'x' });
+		expect(x.status).toBe(409);
+		expect(x.body.error).toBe('rationale_signed');
+		expect((await t.call('GET', `/risks/${r.id}`)).body.acceptanceRationale).toBe(signed);
+		// A risk nobody accepted has no signature to protect.
+		const never = await realize(t);
+		expect((await t.call('POST', `/risks/${never.id}/correct`, { acceptanceRationale: 'Noted late', reason: 'x' })).status).toBe(200);
+	});
+
 	test('only a realized risk is corrected', async () => {
 		const t = await setup();
 		const r = await t.mk();

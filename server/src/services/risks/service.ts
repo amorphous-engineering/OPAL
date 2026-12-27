@@ -296,12 +296,14 @@ function applyEdit(
 
 	if (
 		'acceptanceRationale' in patch &&
-		row.disposition === 'accepted' &&
+		(row.disposition === 'accepted' || (row.disposition === 'realized' && row.acceptedAt !== null)) &&
 		patch.acceptanceRationale !== row.acceptanceRationale
 	) {
 		throw conflict(
 			'rationale_signed',
-			'The rationale is part of the signature. Withdraw the acceptance, with a reason, to rewrite it'
+			row.disposition === 'accepted'
+				? 'The rationale is part of the signature. Withdraw the acceptance, with a reason, to rewrite it'
+				: 'The rationale is part of the signature, so a correction does not change it'
 		);
 	}
 	checkRefs(ctx, patch);
