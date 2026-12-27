@@ -29,7 +29,8 @@ export const SYSTEM_ROLES: Record<string, [string, string, string[]]> = {
 	admin: ['Admin', 'Administers the application and passes every gate.', []]
 };
 
-const seeded = new WeakSet<Db>();
+/** Connections, not `Db` objects: a factory reset or the demo puts another database under the same object. */
+const seeded = new WeakSet<Db['$client']>();
 
 /**
  * Create the system roles that are missing. Default gate mappings are added only when a role
@@ -37,7 +38,7 @@ const seeded = new WeakSet<Db>();
  * not a person's change. Cheap after the first call per database.
  */
 export function ensureSystemRoles(db: Db): void {
-	if (seeded.has(db)) return;
+	if (seeded.has(db.$client)) return;
 	const ts = now();
 	for (const [key, [name, description, gates]] of Object.entries(SYSTEM_ROLES)) {
 		if (db.select({ id: role.id }).from(role).where(eq(role.key, key)).get()) continue;
@@ -53,7 +54,7 @@ export function ensureSystemRoles(db: Db): void {
 		}
 		for (const gate of gates) db.insert(roleGate).values({ roleId: row.id, gate }).onConflictDoNothing().run();
 	}
-	seeded.add(db);
+	seeded.add(db.$client);
 }
 
 export function adminRoleRow(db: Db) {

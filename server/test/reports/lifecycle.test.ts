@@ -326,6 +326,17 @@ describe('factory reset', () => {
 		expect(parts(t.db)).toEqual(['Phoenix']);
 	});
 
+	test('the new organization has the system roles and their gates', async () => {
+		const t = await boot();
+		const roles = async () => (await t.call('GET', '/roles')).body.map((r: { name: string }) => r.name).sort();
+		const gates = async () => (await t.call('GET', '/gates')).body.map((g: { key: string; roleIds: number[] }) => [g.key, g.roleIds.length]);
+		const before = { roles: await roles(), gates: await gates() };
+		expect(before.roles).toEqual(['Admin', 'Engineer', 'Quality', 'Technician']);
+		await t.call('POST', '/settings/factory-reset', { confirm: 'RESET' });
+		await t.settled();
+		expect({ roles: await roles(), gates: await gates() }).toEqual(before);
+	});
+
 	test('it stops the plugins, and erases their code and their state', async () => {
 		const t = await boot();
 		const source = join(import.meta.dir, '../fixtures/plugins/echo');
