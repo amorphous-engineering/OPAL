@@ -295,12 +295,18 @@ function cell(v: unknown, isText: boolean): string {
 	return /[",\r\n]/.test(out) ? `"${out.replaceAll('"', '""')}"` : out;
 }
 
+/** Undo the guard that `cell` puts before a formula leader. */
+const unguard = (s: string) => (/^'[=+\-@\t\r]/.test(s) ? s.slice(1) : s);
+
+/** A field's column heading: the unit symbol rides in it. */
+const heading = (f: SchemaField) => (f.unit ? `${f.name} [${unitSymbol(f.unit)}]` : f.name);
+
 const csvTime = (t: string) => t.replace(/\.000Z$/, 'Z');
 
 export function exportCsv(ctx: Ctx, id: number): string {
 	const ds = row(ctx, id);
-	// The unit symbol rides in the header; one flag column names the spec fields a point misses.
-	const heads = ds.schema.fields.map((f) => (f.unit ? `${f.name} [${unitSymbol(f.unit)}]` : f.name));
+	const heads = ds.schema.fields.map(heading);
+	// One flag column names the spec fields a point misses.
 	const flagged = ds.schema.fields.some((f) => f.spec);
 	const points = ctx.db
 		.select()
@@ -341,8 +347,7 @@ function parseCell(f: SchemaField, raw: string): string | number | boolean {
 	const s = raw.trim();
 	if (f.type === 'number') return s !== '' && Number.isFinite(Number(s)) ? Number(s) : s;
 	if (f.type === 'boolean') return TRUE.has(s.toLowerCase()) ? true : FALSE.has(s.toLowerCase()) ? false : s;
-	// Undo the export's formula guard.
-	return f.type === 'text' && /^'[=+\-@\t\r]/.test(raw) ? raw.slice(1) : f.type === 'text' ? raw : s;
+	return f.type === 'text' ? unguard(raw) : s;
 }
 
 /** Import points from CSV: the header names the fields, `recorded_at` is optional. All or nothing. */
@@ -369,30 +374,42 @@ export function importPoints(ctx: Ctx, id: number, text: string) {
 		const m = `The name of column ${long + 1} is longer than ${MAX_SHORT} characters`;
 		throw new OpalError(422, 'invalid_input', m, { [`column ${long + 1}`]: m });
 	}
-	const byName = new Map(ds.schema.fields.map((f) => [f.name.toLowerCase(), f]));
-	const seen = new Set<string>();
+	// A header names a field exactly, by its name or its export heading. Else it matches without the
+	// unit and in any case, when only one field answers to that.
+	const exact = new Map([
+		...ds.schema.fields.map((f) => [heading(f), f] as const),
+		...ds.schema.fields.map((f) => [f.name, f] as const)
+	]);
+	const loose = new Map<string, SchemaField | null>();
+	for (const f of ds.schema.fields) {
+		const key = f.name.toLowerCase();
+		loose.set(key, loose.has(key) ? null : f);
+	}
+	const seen = new Set<string | SchemaField>();
 	let timeCol = -1;
 	const cols: (SchemaField | null)[] = [];
 	const problems: Record<string, string> = {};
 	header.forEach((h, c) => {
-		// Undo the export: "depth [in]" names the field depth; the out_of_spec column is output only.
-		let key = h.replace(/\s*\[[^\]]*\]$/, '').toLowerCase();
+		// Undo the export: the formula guard, and "depth [in]" names the field depth.
+		const name = unguard(h);
+		let key = name.replace(/\s*\[[^\]]*\]$/, '').toLowerCase();
 		if (key === 'recordedat') key = 'recorded_at';
-		if (seen.has(key)) {
+		if (key === 'recorded_at' && timeCol < 0) {
+			timeCol = c;
+			seen.add(key);
+			cols.push(null);
+			return;
+		}
+		const f = exact.get(h) ?? exact.get(name) ?? loose.get(key) ?? null;
+		if (seen.has(f ?? key)) {
 			cols.push(null);
 			problems[`column ${c + 1}`] = `Column '${h}' is used twice`;
 			return;
 		}
-		seen.add(key);
-		if (key === 'out_of_spec') cols.push(null);
-		else if (key === 'recorded_at') {
-			timeCol = c;
-			cols.push(null);
-		} else if (byName.has(key)) cols.push(byName.get(key)!);
-		else {
-			cols.push(null);
-			problems[`column ${c + 1}`] = `Unknown column '${h}'`;
-		}
+		seen.add(f ?? key);
+		cols.push(f);
+		// The out_of_spec column is output only.
+		if (!f && key !== 'out_of_spec') problems[`column ${c + 1}`] = `Unknown column '${h}'`;
 	});
 	if (Object.keys(problems).length) {
 		throw new OpalError(422, 'invalid_input', Object.values(problems)[0]!, problems);

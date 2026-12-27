@@ -314,6 +314,34 @@ describe('csv', () => {
 	});
 });
 
+describe('csv round trip', () => {
+	const roundTrip = async (fields: unknown[], values: Record<string, unknown>) => {
+		const { api, ds, pts } = await make(fields);
+		await pts({ values });
+		const csv = (await api('GET', `/datasets/${ds.id}/export`)).text;
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv });
+		expect([r.status, r.json.message]).toEqual([200, undefined]);
+		const got = (await api('GET', `/datasets/${ds.id}/points`)).json.items;
+		expect(got.map((p: any) => p.values)).toEqual([values, values]);
+	};
+
+	test('a field whose name ends in brackets imports from its own column', () =>
+		roundTrip([num({ name: 'Thrust [N]' }), num({ name: 'Gap [ref]', unit: 'mm' })], { 'Thrust [N]': 5, 'Gap [ref]': 2 }));
+
+	test('fields that differ only in case import from their own columns', () =>
+		roundTrip([num({ name: 'T' }), num({ name: 't', unit: 's' })], { T: 5, t: 6 }));
+
+	test('a field whose name starts like a formula imports from its guarded column', () =>
+		roundTrip([num({ name: '-Y strain' })], { '-Y strain': 5 }));
+
+	test('a header that two fields answer to is refused, not given to one of them', async () => {
+		const { api, ds } = await make([num({ name: 'Temp' }), num({ name: 'temp' })]);
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'TEMP\n1\n' });
+		expect(r.status).toBe(422);
+		expect(Object.keys(r.json.fields)).toEqual(['column 1']);
+	});
+});
+
 describe('projects', () => {
 	test('a dataset needs an active project and shows its code and name', async () => {
 		const { api, db, project } = await setup();
