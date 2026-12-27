@@ -182,7 +182,8 @@ function op(o: DocOpOut): DocOp {
 				uom: x.uom
 			})),
 			can_release: o.redline.canRelease,
-			can_edit: o.redline.canEdit
+			can_edit: o.redline.canEdit,
+			can_delete: o.redline.canDelete
 		},
 		waiting_on_ops: o.waitingOnOps,
 		holds: o.holds.map(hold),

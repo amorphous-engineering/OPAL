@@ -496,8 +496,10 @@ export const zDocOp = z.object({
 			),
 			/** The viewer may release this draft now: its disposition is signed and the gate is theirs. */
 			canRelease: z.boolean(),
-			/** The viewer may edit or delete this draft. */
-			canEdit: z.boolean()
+			/** The viewer may edit this draft. */
+			canEdit: z.boolean(),
+			/** The viewer may delete this draft, also once its issue is void: it still gates its host. */
+			canDelete: z.boolean()
 		})
 		.nullable(),
 	waitingOnOps: z.array(z.string()),

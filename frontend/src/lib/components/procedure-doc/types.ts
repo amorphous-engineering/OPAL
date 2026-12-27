@@ -272,6 +272,7 @@ export interface DocOp {
 		}[];
 		can_release: boolean;
 		can_edit: boolean;
+		can_delete: boolean;
 	} | null;
 	waiting_on_ops: string[];
 	/** OP ids this OP waits on (authoring; `waiting_on_ops` carries their numbers). */

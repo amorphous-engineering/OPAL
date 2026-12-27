@@ -372,7 +372,8 @@ export function buildDocument(ctx: Ctx, executionId: number): ExecutionDocument 
 					};
 				}),
 				canRelease: editable && ri?.dispositionedAt != null && canDispose,
-				canEdit: editable
+				canEdit: editable,
+				canDelete: op.draft && active
 			};
 		}
 		return {

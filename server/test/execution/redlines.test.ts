@@ -176,6 +176,16 @@ describe('redlines', () => {
 		expect((await t.get(e.id)).status).toBe('completed');
 	});
 
+	test('the draft of a void issue can still be deleted, which frees the OP it gates', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t, ['A', 'B']);
+		const r = (await redline(t, e, nc.id)).json;
+		await t.ok('POST', `/issues/${nc.id}/void`, { reason: 'not a defect' });
+		expect((await t.doc(e.id)).ops[1].redline).toMatchObject({ canEdit: false, canRelease: false, canDelete: true });
+		await t.ok('DELETE', `/executions/${e.id}/redlines/${r.id}`);
+		expect((await t.complete(e.id, '2')).status).toBe(200);
+	});
+
 	test('the floor cannot claim, note or complete a draft redline', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t, ['A', 'B']);

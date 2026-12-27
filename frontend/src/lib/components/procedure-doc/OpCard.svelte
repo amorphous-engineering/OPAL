@@ -58,9 +58,7 @@
 			(ctl.currentOrder != null &&
 				(ctl.currentOrder === op.order || op.steps.some((s) => s.order === ctl.currentOrder)))
 	);
-	const deletable = $derived(
-		draftRl && !!op.redline?.can_edit && !!ctl.actions.deleteRedline && ctl.active
-	);
+	const deletable = $derived(!!op.redline?.can_delete && !!ctl.actions.deleteRedline);
 	const draftKeys = $derived(ctl.mode === 'execute' && draftRl && ctl.active);
 	const redlinable = $derived(
 		ctl.mode === 'execute' &&
