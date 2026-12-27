@@ -14,6 +14,15 @@ describe('csv parsing', () => {
 			['Nut', '']
 		]);
 	});
+
+	test('a quote inside an unquoted field is text, such as an inch mark', () => {
+		expect(parseCsv('name,category\n1/4" bolt,Fasteners\n"3/8"" bolt, zinc",Fasteners\nWasher, "Shims, 1/8"\n')).toEqual([
+			['name', 'category'],
+			['1/4" bolt', 'Fasteners'],
+			['3/8" bolt, zinc', 'Fasteners'],
+			['Washer', ' Shims, 1/8']
+		]);
+	});
 });
 
 describe('parts csv import', () => {

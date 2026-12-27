@@ -53,6 +53,8 @@ export function parseCsv(text: string): string[][] {
 	let row: string[] = [];
 	let field = '';
 	let quoted = false;
+	/** Only blanks so far. A quote opens the field here; later it is text, such as an inch mark (1/4" bolt). */
+	let start = true;
 	for (let i = 0; i < src.length; i++) {
 		const c = src[i]!;
 		if (quoted) {
@@ -61,17 +63,24 @@ export function parseCsv(text: string): string[][] {
 				i++;
 			} else if (c === '"') quoted = false;
 			else field += c;
-		} else if (c === '"') quoted = true;
-		else if (c === ',') {
+		} else if (c === '"' && start) {
+			quoted = true;
+			start = false;
+		} else if (c === ',') {
 			row.push(field);
 			field = '';
+			start = true;
 		} else if (c === '\n' || c === '\r') {
 			if (c === '\r' && src[i + 1] === '\n') i++;
 			row.push(field);
 			field = '';
+			start = true;
 			rows.push(row);
 			row = [];
-		} else field += c;
+		} else {
+			field += c;
+			if (c !== ' ' && c !== '\t') start = false;
+		}
 	}
 	if (field !== '' || row.length) {
 		row.push(field);
