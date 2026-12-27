@@ -24,11 +24,11 @@ irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install
 To install one exact release:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh -s -- --version v2.0.0
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh -s -- --version v2.0.1
 ```
 
 ```powershell
-$env:OPAL_VERSION = "v2.0.0"
+$env:OPAL_VERSION = "v2.0.1"
 irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 

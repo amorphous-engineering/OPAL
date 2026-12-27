@@ -2,9 +2,9 @@
 
 All notable user-visible changes to OPAL. Dates are release dates.
 
-## 2.0.1 — not released
+## 2.0.1 — 2026-12-27
 
-Fixes only. Each one is its own commit, with the full reason in its message.
+Fixes, faster pages, and a larger layout on 4K and 5K screens. Each fix is its own commit, with the full reason in its message.
 
 ### Upgrading
 - **OPAL starts on macOS 27.** A new install failed there on its first start.
@@ -12,6 +12,11 @@ Fixes only. Each one is its own commit, with the full reason in its message.
 - **A procedure with tooling in its procedure kit reads DRAFT DIFFERS** until you publish it again. A version did not keep the use and the notes of a kit line, and now it does.
 - **A work order that stayed open with every step done** completes at the next change on it.
 - **An older OPAL refuses a database that a newer one changed**, and names the copy from before the change.
+
+### Changed
+- **Pages open faster.** The client keeps what it has read until a change on the server touches it, and loads a page when the pointer moves to its link. Long work order lists take fewer queries.
+- **Text and controls grow with the window above 1920 × 1080**, so a 4K or 5K screen at low scaling is readable. Print does not change.
+- **A write no longer waits for the disk to confirm it.** A crash of OPAL loses nothing. A power cut can lose the last writes, but does not damage the database.
 
 ### Security
 - **A queued write runs with the rights its caller has at that moment.** A write that waited while a session ended, a token was revoked or an admin role was removed ran with the old rights.
@@ -27,6 +32,7 @@ Fixes only. Each one is its own commit, with the full reason in its message.
 - **A void issue does not explain an out-of-spec value.**
 - **Parts are drawn once.** CONSUME PARTS draws the procedure kit, steps draw their own parts, and the plan counts a unit that went back on the shelf as not used. A finished step can still take a part it missed.
 - **The kit check and the cut preview** count step parts, redline parts and shared stock, and count one tool for all steps that use it.
+- **Only a press on the checkbox completes a checklist step** (#100). A tap beside it completed the step on a touch screen, and an open step showed a check mark before it was done.
 - **A double click completes one step.** An open page shows each change another person makes, and text typed while a note saves stays in the box.
 - **EDIT on a work order saves the year as typed**, and number fields keep the text as typed.
 
