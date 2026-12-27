@@ -36,6 +36,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 - A charge on a draft can be removed. A charge on a placed order is struck, with a reason, by a person. It stays listed with who, when and why, and leaves the total. Receipt rows never change.
 - Each charge on a placed order has STRIKE under its row's MORE. A reason is required, a person does it, and the charge stays listed and leaves the total.
+- ADD LINE on a placed order is human only, as AMEND LINE and CANCEL LINE are. On a draft, an API token can add a line.
 - AMEND LINE and CANCEL LINE keep the old value on the line, struck through, with the new value, who, when and why. A reason is required.
 - The supplier never changes after placing. Cancel and copy to a new draft.
 - An order never returns to draft after placing. Its placing date never clears.

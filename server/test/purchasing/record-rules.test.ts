@@ -480,6 +480,20 @@ describe('agents prepare, people commit', () => {
 		expect((await get(t.s, draft.id)).status).toBe('draft');
 	});
 
+	test('an API token can add a line to a draft but not to a placed order', async () => {
+		const t = await asToken();
+		const p = makePart(t.s.db);
+		const placed = await orderedPo(t.s, p.id, '4');
+		const draft = await mkPo(t.s);
+		const add = (id: number) => t.call('POST', `/purchases/${id}/lines`, { partId: p.id, qtyOrdered: '5', unitCost: '1' });
+		t.token();
+		expect((await add(draft.id)).status).toBe(200);
+		expect((await add(placed.id)).status).toBe(403);
+		t.person();
+		expect((await get(t.s, placed.id)).lines).toHaveLength(1);
+		expect((await add(placed.id)).status).toBe(200);
+	});
+
 	test('an API token can draft, copy, discard and receive', async () => {
 		const t = await asToken();
 		const p = makePart(t.s.db);

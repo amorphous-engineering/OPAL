@@ -13,6 +13,7 @@ import {
 	type PurchaseStatus,
 	type Qty,
 	conflict,
+	forbidden,
 	formatQty,
 	notFound,
 	now,
@@ -650,6 +651,10 @@ export function addLine(ctx: Ctx, i: LineInput & { id: number }): PurchaseLine {
 	const p = getRow(ctx, i.id);
 	if (p.status !== 'draft' && !LIVE.includes(p.status)) {
 		throw conflict('wrong_state', `Cannot add lines on a purchase in ${p.status} status`);
+	}
+	// On a placed order a new line commits the organization, as amending one does. On a draft it is pencil.
+	if (p.status !== 'draft' && ctx.actor.kind === 'token') {
+		throw forbidden('This action needs a signed-in person, not an API token');
 	}
 	const c = checkedLine(ctx, i);
 	ensurePartsActive(ctx, [i.partId], `PO ${p.reference} line add`);

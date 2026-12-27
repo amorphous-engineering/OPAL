@@ -571,7 +571,7 @@ const orders = {
 		name: 'purchasing.orders.addLine',
 		method: 'POST',
 		path: '/purchases/:id/lines',
-		summary: 'Add a line to a draft, or to a placed order that waits for goods. The part must be active.',
+		summary: 'Add a line to a draft, or to a placed order that waits for goods. The part must be active. On a placed order, human only.',
 		input: zPurchaseLineInput.extend({ id: zId }),
 		output: zPurchaseLine,
 		access: 'signed-in',
