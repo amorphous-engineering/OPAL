@@ -42,11 +42,7 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		)
 		.orderBy(stockMove.id)
 		.all();
-	const back = db
-		.select({ stockId: componentRemoval.stockId, moveId: componentRemoval.returnMoveId })
-		.from(componentRemoval)
-		.where(and(eq(componentRemoval.executionId, m.exec.id), isNotNull(componentRemoval.returnMoveId)))
-		.all();
+	const returned = returnedMoves(db, m.exec.id);
 	return rows.map(({ mv, rec, p }) => ({
 		id: mv.id,
 		stockId: rec.id,
@@ -61,8 +57,7 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		usage: mv.reason === 'tooling' ? 'tooling' : 'consume',
 		stepId: mv.stepExecutionId,
 		stepNumber: mv.stepExecutionId === null ? null : (m.byId.get(mv.stepExecutionId)?.number ?? null),
-		// Moves are in order: a unit put back and installed again has a later consumption that stands.
-		putBack: back.some((b) => b.stockId === rec.id && b.moveId! > mv.id)
+		putBack: returned.has(mv.id)
 	}));
 }
 
@@ -74,10 +69,12 @@ export function listConsumptions(ctx: Pick<Ctx, 'db'>, executionId: number, step
 
 // ---------------------------------------------------------------- kit check
 
-/** Stock for every line of the reconciliation: step kits and released redlines draw on it too. */
+/** Stock for every line of the reconciliation: step kits and released redlines draw on it too, and tooling must be there. */
 export function kitAvailability(ctx: Pick<Ctx, 'db'>, executionId: number) {
 	const m = loadModel(ctx.db, executionId);
-	const items = reconcile(ctx.db, m).kitItems.map((k) => {
+	const { kitItems, tooling } = reconcile(ctx.db, m);
+	const tools = tooling.filter((t) => !kitItems.some((k) => k.partId === t.partId)).map((t) => ({ ...t, qtyRequired: t.quantity }));
+	const items = [...kitItems, ...tools].map((k) => {
 		const stock = balancesForPart(ctx, k.partId).filter((b) => b.balance > 0);
 		const available = stock.reduce((n, b) => n + b.balance, 0) as Qty;
 		return {
@@ -299,8 +296,14 @@ export function produce(
  * Consume moves this order took back: a unit it installed and then returned to stock. Each return
  * cancels the last install of that unit before it. A unit an earlier order installed cancels none.
  */
-function returnedMoves(db: Db, executionId: number, rows: DocConsumption[]): Set<number> {
+function returnedMoves(db: Db, executionId: number): Set<number> {
 	const out = new Set<number>();
+	const rows = db
+		.select({ id: stockMove.id, stockId: stockMove.stockId })
+		.from(stockMove)
+		.where(and(eq(stockMove.executionId, executionId), eq(stockMove.kind, 'consume')))
+		.orderBy(stockMove.id)
+		.all();
 	const returns = db
 		.select({ stockId: componentRemoval.stockId, moveId: componentRemoval.returnMoveId })
 		.from(componentRemoval)
@@ -344,9 +347,8 @@ export function reconcile(db: Db, m: Model) {
 	const consumed = new Map<number, number>();
 	const consumedAt = new Map<string, number>();
 	const rows = consumptionRows(db, m).filter((c) => c.usage === 'consume');
-	const returned = returnedMoves(db, m.exec.id, rows);
 	for (const c of rows) {
-		if (returned.has(c.id)) continue;
+		if (c.putBack) continue;
 		const at = `${c.stepId}:${c.partId}`;
 		consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));
 		if (struck.has(at)) continue;
@@ -379,7 +381,7 @@ export function reconcile(db: Db, m: Model) {
 	const tools = m.snapshot.kit.filter((k) => k.usage === 'tooling' && !struck.has(`null:${k.partId}`));
 	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...[...struckRows, ...tools].map((x) => x.partId)])];
 	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
-	const left = kitLeft(m, struck, consumptionRows(db, m));
+	const left = kitLeft(m, struck, rows);
 	const kitItems = [...expected].map(([partId, req]) => {
 		const got = consumed.get(partId) ?? 0;
 		consumed.delete(partId);
@@ -428,7 +430,7 @@ export function reconcile(db: Db, m: Model) {
  */
 function kitLeft(m: Model, struck: Map<string, Row>, rows: DocConsumption[]): Map<number, Qty> {
 	const left = new Map<number, Qty>();
-	for (const k of m.snapshot.kit) if (!struck.has(`null:${k.partId}`)) left.set(k.partId, parseQty(k.quantity));
+	for (const k of m.snapshot.kit) if (k.usage !== 'tooling' && !struck.has(`null:${k.partId}`)) left.set(k.partId, parseQty(k.quantity));
 	const drawn = new Map<string, { stepId: number | null; partId: number; qty: number }>();
 	for (const c of rows) {
 		const at = `${c.stepId}:${c.partId}`;

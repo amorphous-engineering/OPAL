@@ -421,6 +421,8 @@ describe('work on a unit that already exists', () => {
 		expect(await putBack()).toEqual([true]);
 		await install();
 		expect(await putBack()).toEqual([true, false]);
+		// The order used one, and the step has it.
+		expect((await t.ok('GET', `/executions/${e.id}/bom`)).unplanned).toMatchObject([{ partId: bay.part.id, qtyConsumed: '1' }]);
 	});
 
 	test('lot and bulk parts are scrapped on removal, never put back', async () => {
