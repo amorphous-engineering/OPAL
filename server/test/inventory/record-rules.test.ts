@@ -44,6 +44,20 @@ describe('correcting a stock record', () => {
 		});
 	});
 
+	test('an expiry is a day on the calendar, and a record that holds another still opens and can be corrected', async () => {
+		const s = await setup();
+		const p = makePart(s.db);
+		for (const expirationDate of ['2026-31-12', '2026-02-30']) {
+			expect((await s.call('POST', '/inventory', { partId: p.id, quantity: '1', location: 'A', expirationDate })).status).toBe(422);
+		}
+		const rec = await receive(s, p.id, '4', 'A1');
+		const correct = (expirationDate: string) => s.call('POST', `/inventory/${rec.id}/correct`, { expirationDate, reason: 'Typo' });
+		expect((await correct('2026-31-12')).status).toBe(422);
+		s.db.update(stockRecord).set({ expirationDate: '2026-31-12' }).where(eq(stockRecord.id, rec.id)).run();
+		expect((await s.call('GET', `/inventory/${rec.id}`)).status).toBe(200);
+		expect((await correct('2026-12-31')).body.expirationDate).toBe('2026-12-31');
+	});
+
 	test('a serial correction is kept the same way', async () => {
 		const s = await setup();
 		const rec = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1', 'A1', { serialNumber: 'S1' });

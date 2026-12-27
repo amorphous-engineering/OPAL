@@ -38,7 +38,10 @@ export const STOCK_BY_PART_SORT_KEYS = ['part', 'name', 'quantity', 'recordCount
 /** Days ahead that count as "expiring soon" and "calibration due soon". */
 export const STOCK_ATTENTION_DAYS = 30;
 
+/** A stored expiry. Shape only: older rows may hold a day that is not on the calendar, and must still open. */
 export const zStockDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** An expiry someone sends: a day that exists. */
+const zStockDateInput = z.iso.date('Use a calendar date, YYYY-MM-DD');
 
 /** Query strings carry booleans as text. */
 export const zStockFlag = z
@@ -313,7 +316,7 @@ export const zStockCreate = z.object({
 	lotNumber: z.string().trim().max(100).nullable().optional(),
 	serialNumber: z.string().trim().max(100).nullable().optional(),
 	alias: z.string().trim().max(100).nullable().optional(),
-	expirationDate: zStockDate.nullable().optional(),
+	expirationDate: zStockDateInput.nullable().optional(),
 	/** The part tier's receiving rules apply unless this is false (data migration). */
 	enforceTierRules: z.boolean().default(true)
 });
@@ -332,7 +335,7 @@ export const zStockCorrect = z.object({
 	id: zId,
 	lotNumber: z.string().trim().max(100).nullable().optional(),
 	serialNumber: z.string().trim().max(100).nullable().optional(),
-	expirationDate: zStockDate.nullable().optional(),
+	expirationDate: zStockDateInput.nullable().optional(),
 	reason: z.string().trim().min(1, 'Give a reason').max(500)
 });
 
