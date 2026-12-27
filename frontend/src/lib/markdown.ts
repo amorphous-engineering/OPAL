@@ -96,6 +96,12 @@ function tidy(node: Element): void {
 	}
 }
 
+/** Text the parser cannot handle still reads: as it was typed, with its line breaks. */
+function plain(source: string): string {
+	const escaped = source.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+	return `<p>${escaped.replace(/\r\n?|\n/g, '<br>')}</p>`;
+}
+
 let hooked = false;
 
 export function markdown(source: string | null | undefined): string {
@@ -104,10 +110,15 @@ export function markdown(source: string | null | undefined): string {
 		DOMPurify.addHook('afterSanitizeAttributes', tidy);
 		hooked = true;
 	}
-	const html = partLinks.using(
-		numbersIn(source),
-		() => marked.parse(source, { async: false }) as string
-	);
+	const numbers = numbersIn(source);
+	let html: string;
+	try {
+		html = partLinks.using(numbers, () => marked.parse(source, { async: false }) as string);
+	} catch {
+		// Deep nesting overflows the parser's stack. A comment or a note cannot be deleted, so a throw
+		// here would close its record's page for good.
+		html = plain(source);
+	}
 	return DOMPurify.sanitize(html, {
 		USE_PROFILES: { html: true },
 		FORBID_TAGS,
