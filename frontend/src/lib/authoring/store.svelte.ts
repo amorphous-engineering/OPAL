@@ -242,6 +242,7 @@ export class AuthorStore implements DocController {
 				this.opById.delete(id);
 				this.pending.delete(id);
 				for (const [key, h] of this.held) if (h.stepId === id) this.held.delete(key);
+				for (const j of [...this.jobs.values()]) if (j.stepId === id && !j.once) this.dropJob(j);
 				this.refreshSummary(id);
 			}
 		}
@@ -520,6 +521,27 @@ export class AuthorStore implements DocController {
 		this.refreshSummary(stepId);
 	}
 
+	private dropJob(job: Job) {
+		clearTimeout(job.timer);
+		this.jobs.delete(job.key);
+		this.refreshSummary(job.stepId);
+	}
+
+	/** Remove an item whose own edit may still wait: that edit goes with it, or comes back if it stays. */
+	private async removeItem(key: string, remove: () => Promise<void>, resave: () => void) {
+		const job = this.jobs.get(key);
+		if (job) {
+			this.dropJob(job);
+			await job.chain;
+		}
+		try {
+			await remove();
+		} catch (e) {
+			if (job) resave();
+			throw e;
+		}
+	}
+
 	private runJob(job: Job): Promise<void> {
 		clearTimeout(job.timer);
 		job.timer = undefined;
@@ -766,11 +788,7 @@ export class AuthorStore implements DocController {
 		const neighbour = this.neighbourOf(step);
 		this.pending.delete(step.order);
 		const job = this.jobs.get(`step:${step.order}`);
-		if (job) {
-			clearTimeout(job.timer);
-			this.jobs.delete(job.key);
-			this.refreshSummary(step.order);
-		}
+		if (job) this.dropJob(job);
 		const done = await this.structure(async () => {
 			await opal.procedures.steps.remove({ id: this.procedureId, stepId: step.order });
 			return true;
@@ -966,11 +984,18 @@ export class AuthorStore implements DocController {
 
 	removeImage = async (step: DocStep, imageId: number) => {
 		await this.track(step.order, 'imgdel', async () => {
-			await opal.procedures.steps.images.remove({
-				id: this.procedureId,
-				stepId: step.order,
-				imageId
-			});
+			await this.removeItem(
+				`cap:${imageId}`,
+				async () => {
+					await opal.procedures.steps.images.remove({
+						id: this.procedureId,
+						stepId: step.order,
+						imageId
+					});
+				},
+				() =>
+					this.setCaption(step, imageId, step.images.find((i) => i.id === imageId)?.caption ?? '')
+			);
 			step.images = step.images.filter((i) => i.id !== imageId);
 		});
 	};
@@ -1066,11 +1091,17 @@ export class AuthorStore implements DocController {
 		const line = step.step_kit.find((k) => k.id === kitId);
 		if (!line) return;
 		await this.track(step.order, 'kitdel', async () => {
-			await opal.procedures.steps.kit.remove({
-				id: this.procedureId,
-				stepId: step.order,
-				kitId
-			});
+			await this.removeItem(
+				`kit:${step.order}:${kitId}`,
+				async () => {
+					await opal.procedures.steps.kit.remove({
+						id: this.procedureId,
+						stepId: step.order,
+						kitId
+					});
+				},
+				() => this.editKit(step, kitId, {})
+			);
 			step.step_kit = step.step_kit.filter((k) => k.id !== kitId);
 		});
 	};
