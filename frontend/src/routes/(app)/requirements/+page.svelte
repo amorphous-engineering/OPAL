@@ -313,7 +313,7 @@
 
 	<Section
 		title="REQUIREMENTS"
-		count={filtering ? `${rows.length || listRows.length} of ${data.tree.total}` : data.tree.total}
+		count={filtering ? `${listRows.length} of ${data.tree.total}` : data.tree.total}
 	>
 		<FilterBar clear={['q', 'project', 'state', 'level', 'verif', 'stale']}>
 			<SearchInput label="Filter requirements" placeholder="Filter number, title, statement" />
