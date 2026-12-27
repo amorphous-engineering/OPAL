@@ -1,8 +1,10 @@
 /** The paper test for stock records (RECORDS.md): lot, serial and expiry are corrected, never overwritten. */
 import { describe, expect, test } from 'bun:test';
+import { parseQty } from '@opal/shared';
 import { eq } from 'drizzle-orm';
 import { createApp } from '../../src/app.ts';
-import { apiToken, stockMove } from '../../src/db/schema/index.ts';
+import { apiToken, stockMove, stockRecord } from '../../src/db/schema/index.ts';
+import { produceStock } from '../../src/services/inventory/index.ts';
 import { makePart, receive, setup } from './helpers.ts';
 
 const detail = async (s: Awaited<ReturnType<typeof setup>>, opal: string) =>
@@ -91,6 +93,55 @@ describe('correcting a stock record', () => {
 		});
 		expect(res.status).toBe(403);
 		expect((await detail(s, rec.opalNumber)).record.lotNumber).toBe('L1');
+	});
+});
+
+describe('a lot that is a work order number', () => {
+	/** A built record: its lot is its work order number, stored at 10 digits and shown at 4. */
+	async function built() {
+		const s = await setup();
+		const p = makePart(s.db);
+		const { stock } = produceStock(s.ctx, { partId: p.id, quantity: parseQty('4'), location: 'FG', lotNumber: 'WO-0000000004' });
+		const rec = (await s.call('GET', `/inventory/${stock.id}`)).body;
+		expect(rec.lotNumber).toBe('WO-0004');
+		const stored = () => s.db.select().from(stockRecord).where(eq(stockRecord.id, rec.id)).get()!.lotNumber;
+		return { s, p, rec, stored };
+	}
+
+	test('a correction that sends the lot back as shown changes only the other field', async () => {
+		const { s, rec, stored } = await built();
+		const r = await s.call('POST', `/inventory/${rec.id}/correct`, { lotNumber: 'WO-0004', expirationDate: '2031-01-01', reason: 'Shelf life' });
+		expect(r.status).toBe(200);
+		const rows = (await detail(s, rec.opalNumber)).corrections;
+		expect(rows.map((c: { field: string }) => c.field)).toEqual(['expirationDate']);
+		expect(stored()).toBe('WO-0000000004');
+		expect((await s.call('GET', '/inventory?q=WO-0004')).body.total).toBe(1);
+	});
+
+	test('a move that names the lot as shown is an ordinary move', async () => {
+		const { s, rec, stored } = await built();
+		const r = await s.call('POST', '/inventory/transfer', { sourceId: rec.id, targetLocation: 'B2', quantity: '4', targetLotNumber: 'WO-0004' });
+		expect([r.status, r.body.message]).toEqual([200, undefined]);
+		expect(stored()).toBe('WO-0000000004');
+		const other = await s.call('POST', '/inventory/transfer', { sourceId: rec.id, targetLocation: 'C3', quantity: '4', targetLotNumber: 'WO-0005' });
+		expect(other.body.error).toBe('lot_locked');
+	});
+
+	test('the lot filter finds the lot at the width shown', async () => {
+		const { s } = await built();
+		expect((await s.call('GET', '/inventory?lotNumber=WO-0004')).body.total).toBe(1);
+		expect((await s.call('GET', '/inventory?lotNumber=WO-0005')).body.total).toBe(0);
+	});
+
+	test("a supplier's lot that looks like one of our numbers stays as written", async () => {
+		const { s, p, rec, stored } = await built();
+		const bought = await receive(s, p.id, '1', 'A1', { lotNumber: 'T-12' });
+		expect(bought.lotNumber).toBe('T-12');
+		expect((await s.call('GET', '/inventory?lotNumber=T-12')).body.items.map((r: { id: number }) => r.id)).toEqual([bought.id]);
+		await s.call('POST', `/inventory/${bought.id}/correct`, { lotNumber: 'PO-77', reason: 'Label misread' });
+		expect((await s.call('GET', `/inventory/${bought.id}`)).body.lotNumber).toBe('PO-77');
+		expect((await s.call('POST', `/inventory/${rec.id}/correct`, { lotNumber: 'WO-5', reason: 'Label misread' })).status).toBe(200);
+		expect(stored()).toBe('WO-5');
 	});
 });
 

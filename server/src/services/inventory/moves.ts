@@ -22,6 +22,7 @@ import {
 	assertPartActive,
 	createStockRecord,
 	getStock,
+	lotFor,
 	partById,
 	recordById
 } from './records.ts';
@@ -108,7 +109,7 @@ export function transferStock(
 		);
 	}
 	const targetLocation = input.targetLocation.trim();
-	const targetLot = input.targetLotNumber?.trim() || source.lotNumber;
+	const targetLot = lotFor(ctx, input.targetLotNumber, source.lotNumber) ?? source.lotNumber;
 	if (source.lotNumber !== null && targetLot !== source.lotNumber) {
 		throw conflict(
 			'lot_locked',

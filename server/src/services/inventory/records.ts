@@ -18,7 +18,7 @@ import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, like, lte, or, sq
 import type { Ctx } from '../../context.ts';
 import { auditLog, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
-import { getProjectConfig, getTier, levelDefaults } from '../org/project.ts';
+import { getProjectConfig, getTier, levelDefaults, numbersFor } from '../org/project.ts';
 import { nextDesignator, nextSerial } from '../designators.ts';
 import { stillHeld } from './genealogy.ts';
 import {
@@ -146,6 +146,16 @@ export function partById(ctx: DbCtx, id: number): PartRow {
 	return row;
 }
 
+/**
+ * A lot someone sent for a record, trimmed. A built record's lot is its work order number, which is
+ * stored at full width and shown shorter: any width of it is the lot the record has. Other text
+ * stays as written, because a supplier's lot may look like one of our numbers.
+ */
+export function lotFor(ctx: DbCtx, typed: string | null | undefined, current: string | null): string | null {
+	const lot = typed?.trim() || null;
+	return lot !== null && current !== null && numbersFor(ctx.db).canonical(lot) === current ? current : lot;
+}
+
 // ---- lists ----
 
 export interface StockFilters {
@@ -181,7 +191,7 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 	const conds: (SQL | undefined)[] = [
 		f.partId ? eq(part.id, f.partId) : undefined,
 		f.location ? eq(stockRecord.location, f.location) : undefined,
-		f.lotNumber ? eq(stockRecord.lotNumber, f.lotNumber) : undefined,
+		f.lotNumber ? inArray(stockRecord.lotNumber, [f.lotNumber, numbersFor(ctx.db).canonical(f.lotNumber)]) : undefined,
 		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined
 	];
 	if (f.q?.trim()) {
@@ -540,9 +550,8 @@ export function correctStock(
 	if (!why) throw invalid('reason', 'Give a reason');
 	const rec = recordById(ctx, id);
 	const set: Partial<typeof stockRecord.$inferInsert> = {};
-	if (patch.lotNumber !== undefined && (patch.lotNumber?.trim() || null) !== rec.lotNumber) {
-		set.lotNumber = patch.lotNumber?.trim() || null;
-	}
+	const lot = lotFor(ctx, patch.lotNumber, rec.lotNumber);
+	if (patch.lotNumber !== undefined && lot !== rec.lotNumber) set.lotNumber = lot;
 	if (patch.serialNumber !== undefined && (patch.serialNumber?.trim() || null) !== rec.serialNumber) {
 		set.serialNumber = patch.serialNumber?.trim() || null;
 	}
