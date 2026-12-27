@@ -42,7 +42,7 @@ import { versionForExecution } from '../procedures/versions.ts';
 import { holdState } from './holds.ts';
 import { reserveOutput } from './material.ts';
 import { claimsFor } from './presence.ts';
-import { type ExecutionRow, type Model, executionRow, isActive, loadModel, progress } from './model.ts';
+import { ACTIVE, type ExecutionRow, type Model, executionRow, isActive, loadModel, progress } from './model.ts';
 import { stepStates, userNames } from './present.ts';
 
 const iso = (v: string | null | undefined) => (v ? new Date(v).toISOString() : null);
@@ -239,9 +239,13 @@ export function listExecutions(
 				)
 			: undefined,
 		input.held === 'true'
-			? inArray(
-					execution.id,
-					ctx.db.select({ id: issue.executionId }).from(issue).where(and(blockingSql, sql`${issue.executionId} IS NOT NULL`)) as never
+			? // An issue holds only work that can go on, as in `heldBy`.
+				and(
+					inArray(execution.status, [...ACTIVE]),
+					inArray(
+						execution.id,
+						ctx.db.select({ id: issue.executionId }).from(issue).where(and(blockingSql, sql`${issue.executionId} IS NOT NULL`)) as never
+					)
 				)
 			: undefined
 	];
