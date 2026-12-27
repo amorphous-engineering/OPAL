@@ -196,7 +196,8 @@
 			await refresh();
 		} catch (err) {
 			toastError(err);
-			e.currentTarget.value = issue.containment;
+			await refresh();
+			select.value = issue.containment;
 		}
 	}
 
@@ -233,6 +234,7 @@
 
 	async function setBoundary(e: Event & { currentTarget: HTMLSelectElement }) {
 		const select = e.currentTarget;
+		const stored = () => (issue.containmentStepId === null ? '' : String(issue.containmentStepId));
 		const v = select.value;
 		let note: string | undefined;
 		if (boundaryHolds) {
@@ -242,12 +244,12 @@
 				action: 'MOVE'
 			});
 			if (asked === null) {
-				select.value = issue.containmentStepId === null ? '' : String(issue.containmentStepId);
+				select.value = stored();
 				return;
 			}
 			note = asked;
 		}
-		await act(async () => {
+		try {
 			await opal.issues.setContainment({
 				id: issue.id,
 				containment: issue.containment,
@@ -255,7 +257,11 @@
 				note
 			});
 			await refresh();
-		});
+		} catch (err) {
+			toastError(err);
+			await refresh();
+			select.value = stored();
+		}
 	}
 
 	const moreItems = $derived<MoreItem[]>([
