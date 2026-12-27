@@ -13,23 +13,23 @@ New here? Start with the [quickstart](QUICKSTART.md).
 
 ```bash
 # macOS / Linux
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.ps1 | iex
+irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 
 To install one exact release:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.sh | sh -s -- --version v2.0.0
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh -s -- --version v2.0.0
 ```
 
 ```powershell
 $env:OPAL_VERSION = "v2.0.0"
-irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.ps1 | iex
+irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 
 Or download a binary from [GitHub Releases](https://github.com/amorphous-engineering/OPAL/releases) and check it against `SHA256SUMS`.
