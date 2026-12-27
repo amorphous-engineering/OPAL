@@ -175,6 +175,16 @@ describe('the copy taken before an upgrade', () => {
 		db.close();
 	});
 
+	test('an older program refuses a database a newer one upgraded, names the copy, and changes nothing', () => {
+		const { dir, path } = behind();
+		openDb(path).$client.close();
+		const applied = count(path, '__drizzle_migrations');
+		const copy = join(dir, copies(dir)[0]!);
+		expect(() => openDb(path, migrationsUpTo('0004_skip_required_gate'))).toThrow(copy);
+		expect(count(path, '__drizzle_migrations')).toBe(applied);
+		expect(copies(dir).length).toBe(1);
+	});
+
 	test('a failed copy says the database was left as it was and leaves no partial file', () => {
 		const { dir, path } = behind();
 		const db = new Database(path);

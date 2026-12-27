@@ -145,7 +145,7 @@ The control page has the same button. Restart OPAL afterward. A prerelease follo
 
 ## Go back after a bad update
 
-Before an update changes the database, OPAL copies it to `opal.pre-migration-<time>.db` in the data folder and keeps the newest three. To go back:
+Before an update changes the database, OPAL copies it to `opal.pre-migration-<time>.db` in the data folder and keeps the newest three. An older version does not open the changed database: it stops and names the newest copy. To go back:
 
 1. Stop OPAL.
 2. Install the version you came from, using `--version <tag>` as in the [README](README.md#install).

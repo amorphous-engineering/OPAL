@@ -9,8 +9,9 @@ import { raiseIdCounters, raiseStepCounter, raiseWorkOrderCounter } from './coun
 import { retireAbortedStatus } from './retire-aborted.ts';
 import { ensureInstanceId } from './instance-id.ts';
 import { holdsPlaintextSecret, sealDatabase } from './seal-secrets.ts';
+import { VERSION } from '../version.ts';
 import * as schema from './schema/index.ts';
-import { snapshotBeforeMigrating } from './snapshot.ts';
+import { snapshotBeforeMigrating, snapshotPaths } from './snapshot.ts';
 
 export type Db = ReturnType<typeof drizzle<typeof schema>>;
 
@@ -48,6 +49,20 @@ function applyMigrations(sqlite: Database, pending: MigrationMeta[], apply: () =
 	}
 }
 
+/**
+ * A newer version may have renamed or dropped what this one reads and writes. An update that is
+ * rolled back gets here: the new binary changed the database, and then the old one starts again.
+ */
+function refuseNewer(sqlite: Database, path: string, files: MigrationMeta[], last: number): void {
+	if (last <= Math.max(0, ...files.map((m) => m.folderMillis))) return;
+	sqlite.close();
+	const copy = path === ':memory:' ? undefined : snapshotPaths(path).at(-1);
+	throw new Error(
+		`A newer version of OPAL changed ${path}, and this version (${VERSION}) cannot use it. Install the newer version again.` +
+			(copy ? ` To stay on this version, use the copy from before the change, ${copy}. It does not hold what was recorded later. QUICKSTART.md, "Go back after a bad update", has the steps.` : '')
+	);
+}
+
 export interface OpenOptions {
 	/** The caller runs `scrubDatabase` once it is ready to, because that can take a while on a large file. */
 	scrubLater?: boolean;
@@ -66,6 +81,7 @@ export function openDb(
 	const db = drizzle(sqlite, { schema });
 	const files = migrationFiles(migrationsFolder);
 	const last = lastApplied(sqlite);
+	refuseNewer(sqlite, path, files, last);
 	const pending = files.filter((m) => m.folderMillis > last);
 	const onDisk = path !== ':memory:';
 	// A new database has nothing to lose, and a test's :memory: has no folder to put a copy in.
