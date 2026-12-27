@@ -5,7 +5,7 @@
 	import { onMount } from 'svelte';
 	import Timestamp from '#lib/components/opal/Timestamp.svelte';
 	import { goto } from '$app/navigation';
-	import { onServerEvent } from './events.js';
+	import { onServerEvent, onStreamChange } from './events.js';
 	import { onNotificationsChanged, type Notification } from './notifications.js';
 
 	/** Count from the shell's page data, so the first paint has it. */
@@ -43,17 +43,21 @@
 	}
 
 	onMount(() => {
-		refreshCount();
 		const sync = () => (open ? load() : refreshCount());
 		// A slow poll covers a dropped event stream.
 		const t = setInterval(refreshCount, 60000);
 		// The inbox page changed something, or the server raised a notification for us.
 		const offChanged = onNotificationsChanged(sync);
 		const offEvent = onServerEvent('notification', sync);
+		// Nothing arrives while the stream is closed, so count again each time it opens.
+		const offStream = onStreamChange((up) => {
+			if (up) sync();
+		});
 		return () => {
 			clearInterval(t);
 			offChanged();
 			offEvent();
+			offStream();
 		};
 	});
 

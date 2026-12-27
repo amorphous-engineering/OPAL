@@ -178,7 +178,10 @@ export class ExecutionStore implements DocController {
 	}
 
 	private onVisible = () => {
-		if (document.visibilityState === 'visible') this.pollNow();
+		if (document.visibilityState !== 'visible') return;
+		this.pollNow();
+		// The poll does not carry comments, and a hidden tab gets no events.
+		void this.loadComments();
 	};
 
 	private leave = () => {
