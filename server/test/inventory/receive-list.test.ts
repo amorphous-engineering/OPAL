@@ -83,6 +83,19 @@ describe('receiving stock', () => {
 		expect(r.body.fields.quantity).toBeDefined();
 	});
 
+	test('a quantity too large to hold exactly is refused, such as a barcode scanned into the box', async () => {
+		const s = await setup();
+		const p = makePart(s.db);
+		for (const quantity of ['4006381333931', '9'.repeat(30)]) {
+			const r = await s.call('POST', '/inventory', { partId: p.id, quantity, location: 'A' });
+			expect([r.status, r.body.message]).toEqual([422, `Quantity out of range: ${quantity}. The limit is 900719925474`]);
+		}
+		// One quantity fits; the total of two is past the limit and still reads.
+		await receive(s, p.id, '900719925474');
+		await receive(s, p.id, '900719925474');
+		expect((await s.call('GET', `/inventory/parts/${p.id}/summary`)).body.totalQty).toBe('1801439850948');
+	});
+
 	test('a tier that requires a lot refuses bulk stock without one, unless the rules are bypassed', async () => {
 		const s = await setup();
 		setProject(s.db, [{ level: 1, name: 'Flight', code: 'F', requireLot: true, autoSerial: false }]);
