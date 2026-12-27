@@ -123,6 +123,9 @@
 						>
 					{:else if col.key === 'name'}
 						{r.name ?? '—'}
+						{#each Object.entries(r.changes ?? {}) as [f, ch] (f)}
+							<span class="block font-mono text-xs">{describe(f, ch)}</span>
+						{/each}
 					{:else if col.key === 'status'}
 						<State value={r.status} tone={TONES[r.status]} />
 					{:else if col.key === 'quantityA'}

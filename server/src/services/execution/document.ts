@@ -494,7 +494,7 @@ export function buildDocument(ctx: Ctx, executionId: number): ExecutionDocument 
 		holds: summarizeHolds(m, st),
 		roster: rosterRows,
 		myCursorId,
-		kit: { items: rec.kitItems, struck: rec.struck, unplanned: rec.unplanned },
+		kit: { items: rec.kitItems, struck: rec.struck, tooling: rec.tooling, unplanned: rec.unplanned },
 		consumptions,
 		units,
 		outputs: m.snapshot.outputs.map((o) => ({

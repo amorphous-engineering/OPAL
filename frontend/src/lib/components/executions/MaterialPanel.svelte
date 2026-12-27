@@ -315,8 +315,30 @@
 						</tbody>
 					</table>
 				</div>
-			{:else}
+			{:else if !doc.kit.tooling.length}
 				<EmptyLine label="Kit" />
+			{/if}
+			{#if doc.kit.tooling.length}
+				<div class="border-t border-border">
+					<div class="label px-3 py-1.5">Tooling</div>
+					<table class="w-full border-collapse text-sm">
+						<tbody>
+							{#each doc.kit.tooling as t (t.part_id)}
+								<tr class="border-t border-border">
+									<td class="px-3 py-1 whitespace-nowrap"
+										><a class="font-mono text-info hover:underline" href={`/parts/${t.part_id}`}
+											>{t.part_number}</a
+										></td
+									>
+									<td class="px-3 py-1">{t.part_name}</td>
+									<td class="px-3 py-1 text-right font-mono whitespace-nowrap"
+										>{qtyUnit(t.quantity, t.uom)}</td
+									>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
 			{/if}
 			{#if doc.kit.unplanned.length}
 				<div class="border-t border-border">

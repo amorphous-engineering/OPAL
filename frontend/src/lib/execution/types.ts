@@ -94,6 +94,14 @@ export interface StruckKitRow {
 	redline_order: number;
 }
 
+export interface ToolingRow {
+	part_id: number;
+	part_number: string;
+	part_name: string;
+	uom: string;
+	quantity: number;
+}
+
 export interface UnplannedRow {
 	part_id: number;
 	part_number: string | null;
@@ -172,7 +180,12 @@ export interface ExecutionDocument {
 	holds: HoldEntry[];
 	roster: RosterEntry[];
 	my_cursor_order: number | null;
-	kit: { items: KitRow[]; struck: StruckKitRow[]; unplanned: UnplannedRow[] };
+	kit: {
+		items: KitRow[];
+		struck: StruckKitRow[];
+		tooling: ToolingRow[];
+		unplanned: UnplannedRow[];
+	};
 	consumptions: DocConsumption[];
 	/** Every unit the work order acts on. */
 	units: ExecUnit[];

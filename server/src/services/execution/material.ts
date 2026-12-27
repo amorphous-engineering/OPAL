@@ -351,7 +351,7 @@ export function reconcile(db: Db, m: Model) {
 	const expected = new Map<number, number>();
 	const addedBy = new Map<number, string>();
 	const add = (partId: number, qty: string) => expected.set(partId, (expected.get(partId) ?? 0) + parseQty(qty));
-	for (const k of m.snapshot.kit) if (!struck.has(`null:${k.partId}`)) add(k.partId, k.quantity);
+	for (const k of m.snapshot.kit) if (k.usage !== 'tooling' && !struck.has(`null:${k.partId}`)) add(k.partId, k.quantity);
 	for (const r of m.rows) {
 		const op = opRowOf(m, r);
 		if (r.draft || (op.isContingency && !entered.has(op.id))) continue;
@@ -368,7 +368,8 @@ export function reconcile(db: Db, m: Model) {
 		const line = (row ? row.kit : m.snapshot.kit).find((k) => k.partId === Number(partId));
 		return { key, stepId, row, partId: Number(partId), quantity: line?.quantity ?? '0', op };
 	});
-	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...struckRows.map((x) => x.partId)])];
+	const tools = m.snapshot.kit.filter((k) => k.usage === 'tooling' && !struck.has(`null:${k.partId}`));
+	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...[...struckRows, ...tools].map((x) => x.partId)])];
 	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
 	const kitItems = [...expected].map(([partId, req]) => {
 		const got = consumed.get(partId) ?? 0;
@@ -403,7 +404,11 @@ export function reconcile(db: Db, m: Model) {
 		const p = parts.get(partId)!;
 		return { partId, partNumber: p.internalPn, partName: p.name, uom: p.unitOfMeasure, qtyConsumed: formatQty(qty as Qty) };
 	});
-	return { kitItems, struck: struckOut, unplanned };
+	const tooling = tools.map((k) => {
+		const p = parts.get(k.partId)!;
+		return { partId: k.partId, partNumber: p.internalPn, partName: p.name, uom: p.unitOfMeasure, quantity: k.quantity };
+	});
+	return { kitItems, struck: struckOut, tooling, unplanned };
 }
 
 export function bom(ctx: Pick<Ctx, 'db'>, executionId: number) {

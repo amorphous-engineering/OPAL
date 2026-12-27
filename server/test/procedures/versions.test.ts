@@ -184,6 +184,37 @@ describe('unpublished changes', () => {
 		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
 	});
 
+	test('a procedure kit line keeps its use and its notes through publish and restore', async () => {
+		const s = await setup();
+		const p = await s.proc('Tools');
+		await s.step(p.id, 'Torque');
+		const wrench = await s.part('Torque wrench');
+		const nut = await s.part('Nut');
+		await s.ok('POST', `/procedures/${p.id}/kit`, { partId: nut.id, quantity: '4' });
+		const line = await s.ok('POST', `/procedures/${p.id}/kit`, { partId: wrench.id, quantity: '1' });
+		const v1 = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		await s.ok('PATCH', `/procedures/${p.id}/kit/${line.id}`, { usage: 'tooling', notes: 'calibrated' });
+		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(true);
+
+		const v2 = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		expect((await s.ok('GET', `/procedures/versions/${v2.id}`)).snapshot.kit).toEqual([
+			{ partId: nut.id, quantity: '4' },
+			{ partId: wrench.id, quantity: '1', usage: 'tooling', notes: 'calibrated' }
+		]);
+		expect((await s.ok('GET', `/procedures/${p.id}/versions/${v1.id}/diff/${v2.id}`)).kit).toEqual([
+			expect.objectContaining({
+				partId: wrench.id,
+				status: 'modified',
+				changes: { usage: { a: 'consume', b: 'tooling' }, notes: { a: null, b: 'calibrated' } }
+			})
+		]);
+
+		await s.ok('DELETE', `/procedures/${p.id}/kit/${line.id}`);
+		const restored = await s.ok('POST', `/procedures/${p.id}/versions/${v2.id}/restore`);
+		expect(restored.unpublishedChanges).toBe(false);
+		expect((await s.ok('GET', `/procedures/${p.id}/kit`)).find((k: any) => k.partId === wrench.id)).toMatchObject({ usage: 'tooling', notes: 'calibrated' });
+	});
+
 	test('restore keeps the status and current version', async () => {
 		const s = await setup();
 		const { id, version } = await s.published('Keep');

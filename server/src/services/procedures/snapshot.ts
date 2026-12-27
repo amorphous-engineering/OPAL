@@ -83,7 +83,13 @@ export function buildSnapshot(ctx: Pick<Ctx, 'db'>, procedureId: number): Proced
 			// Only when declared, so a version published before slots reads the same as its draft.
 			...(s.units.length ? { units: s.units.map((u) => ({ key: u.key, label: u.label, partId: u.partId, required: u.required })) } : {})
 		})),
-		kit: procedureKitRows(ctx.db, procedureId).map((k) => ({ partId: k.partId, quantity: formatQty(k.quantity as Qty) })),
+		kit: procedureKitRows(ctx.db, procedureId).map((k) => ({
+			partId: k.partId,
+			quantity: formatQty(k.quantity as Qty),
+			// Only when they say something, so a version published before them reads the same as its draft.
+			...(k.usage === 'consume' ? {} : { usage: k.usage }),
+			...(k.notes ? { notes: k.notes } : {})
+		})),
 		outputs: ctx.db
 			.select()
 			.from(procedureOutput)

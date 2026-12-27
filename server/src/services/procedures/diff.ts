@@ -1,5 +1,5 @@
 /** Differences between two snapshots: per step (matched by number), per part list. */
-import type { PartDiff, ProcedureSnapshot, SnapshotStep, StepDiff } from '@opal/shared';
+import type { KitUsage, PartDiff, ProcedureSnapshot, SnapshotStep, StepDiff } from '@opal/shared';
 import { relabel } from './signoffs.ts';
 import { currentNumber } from './tree.ts';
 
@@ -96,20 +96,33 @@ export function diffProcedure(a: ProcedureSnapshot, b: ProcedureSnapshot) {
 		.map((k) => ({ field: k, a: a.procedure[k] ?? null, b: b.procedure[k] ?? null }));
 }
 
-/** One row per part that was added, removed or changed in quantity. Unchanged parts are left out. */
-export function diffPartLists(
-	a: { partId: number; quantity: string }[],
-	b: { partId: number; quantity: string }[]
-): Omit<PartDiff, 'internalPn' | 'name'>[] {
-	const ma = new Map(a.map((x) => [x.partId, x.quantity]));
-	const mb = new Map(b.map((x) => [x.partId, x.quantity]));
+interface PartLine {
+	partId: number;
+	quantity: string;
+	usage?: KitUsage;
+	notes?: string;
+}
+
+/** One row per part that was added, removed or changed. Unchanged parts are left out. */
+export function diffPartLists(a: PartLine[], b: PartLine[]): Omit<PartDiff, 'internalPn' | 'name'>[] {
+	const ma = new Map(a.map((x) => [x.partId, x]));
+	const mb = new Map(b.map((x) => [x.partId, x]));
 	const rows: Omit<PartDiff, 'internalPn' | 'name'>[] = [];
 	for (const partId of [...new Set([...ma.keys(), ...mb.keys()])].sort((x, y) => x - y)) {
-		const qa = ma.get(partId);
-		const qb = mb.get(partId);
-		if (qa === undefined) rows.push({ partId, status: 'added', quantityA: null, quantityB: qb! });
-		else if (qb === undefined) rows.push({ partId, status: 'removed', quantityA: qa, quantityB: null });
-		else if (Number(qa) !== Number(qb)) rows.push({ partId, status: 'modified', quantityA: qa, quantityB: qb });
+		const la = ma.get(partId);
+		const lb = mb.get(partId);
+		if (!la) rows.push({ partId, status: 'added', quantityA: null, quantityB: lb!.quantity });
+		else if (!lb) rows.push({ partId, status: 'removed', quantityA: la.quantity, quantityB: null });
+		else {
+			const changes: NonNullable<PartDiff['changes']> = {};
+			const [ua, ub] = [la.usage ?? 'consume', lb.usage ?? 'consume'];
+			if (ua !== ub) changes.usage = { a: ua, b: ub };
+			if ((la.notes ?? null) !== (lb.notes ?? null)) changes.notes = { a: la.notes ?? null, b: lb.notes ?? null };
+			const told = Object.keys(changes).length > 0;
+			if (told || Number(la.quantity) !== Number(lb.quantity)) {
+				rows.push({ partId, status: 'modified', quantityA: la.quantity, quantityB: lb.quantity, ...(told ? { changes } : {}) });
+			}
+		}
 	}
 	return rows;
 }

@@ -45,6 +45,24 @@ describe('kit and consumption', () => {
 		expect(kit.allAvailable).toBe(true);
 	});
 
+	test('a tooling line of the procedure kit is returned, so the work order plans no consumption for it', async () => {
+		const t = await setup();
+		const wrench = await t.bulk('Torque wrench');
+		const p = await t.proc('Tooled');
+		await t.step(p.id, 'Torque');
+		await t.ok('POST', `/procedures/${p.id}/kit`, { partId: wrench.id, quantity: '1', usage: 'tooling' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		await t.stock(wrench.id, '1');
+		// One set serves every work order of the cut.
+		const preview = await t.ok('GET', `/executions/preview?procedureId=${p.id}&quantity=3`);
+		expect(preview.kit).toMatchObject([{ required: '1', isAvailable: true, usage: 'tooling' }]);
+		const e = await t.cut(p.id);
+		const kit = (await t.doc(e.id)).kit;
+		expect(kit.items).toEqual([]);
+		expect(kit.tooling).toEqual([{ partId: wrench.id, partNumber: wrench.internalPn, partName: 'Torque wrench', uom: 'ea', quantity: '1' }]);
+		expect((await t.ok('GET', `/executions/${e.id}/kit`)).items).toMatchObject([{ quantityRequired: '1', isAvailable: true }]);
+	});
+
 	test('consuming stock at the procedure level books a consume move linked to the execution', async () => {
 		const t = await setup();
 		const { screw, pid } = await kitted(t);

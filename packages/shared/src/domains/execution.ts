@@ -575,6 +575,14 @@ export const zStruckKitRow = z.object({
 	redline: z.string(),
 	redlineStepId: z.number().int()
 });
+/** A procedure kit line that is used and returned, so nothing is consumed against it. */
+export const zToolingRow = z.object({
+	partId: z.number().int(),
+	partNumber: z.string(),
+	partName: z.string(),
+	uom: z.string(),
+	quantity: zQty
+});
 export const zUnplannedRow = z.object({
 	partId: z.number().int(),
 	partNumber: z.string(),
@@ -662,7 +670,7 @@ export const zExecutionDocument = z.object({
 	holds: z.array(zDocHoldSummary),
 	roster: z.array(zExecRosterEntry),
 	myCursorId: z.number().int().nullable(),
-	kit: z.object({ items: z.array(zKitRow), struck: z.array(zStruckKitRow), unplanned: z.array(zUnplannedRow) }),
+	kit: z.object({ items: z.array(zKitRow), struck: z.array(zStruckKitRow), tooling: z.array(zToolingRow), unplanned: z.array(zUnplannedRow) }),
 	consumptions: z.array(zDocConsumption),
 	/** Every unit the work order acts on, in the order recorded. */
 	units: z.array(zExecUnit),
@@ -820,6 +828,7 @@ export const zKitAvailability = z.object({
 export const zBomReconciliation = z.object({
 	kitItems: z.array(zKitRow),
 	struck: z.array(zStruckKitRow),
+	tooling: z.array(zToolingRow),
 	unplanned: z.array(zUnplannedRow),
 	outputs: z.array(zProductionRow)
 });

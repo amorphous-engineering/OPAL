@@ -288,7 +288,7 @@ export function restoreVersion(ctx: Ctx, procedureId: number, versionId: number)
 		for (const dep of s.dependsOn) insert(ctx, stepDependency, { stepId: s.id, dependsOnStepId: dep });
 	}
 	for (const k of snap.kit) {
-		insert(ctx, kitItem, { procedureId, stepId: null, partId: k.partId, quantity: parseQty(k.quantity), usage: 'consume', notes: null });
+		insert(ctx, kitItem, { procedureId, stepId: null, partId: k.partId, quantity: parseQty(k.quantity), usage: k.usage ?? 'consume', notes: k.notes ?? null });
 	}
 	for (const o of snap.outputs) {
 		insert(ctx, procedureOutput, { procedureId, partId: o.partId, quantity: parseQty(o.quantity) });

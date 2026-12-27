@@ -303,6 +303,13 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 				redline: k.redline,
 				redline_order: k.redlineStepId
 			})),
+			tooling: d.kit.tooling.map((k) => ({
+				part_id: k.partId,
+				part_number: k.partNumber,
+				part_name: k.partName,
+				uom: k.uom,
+				quantity: num(k.quantity)
+			})),
 			unplanned: d.kit.unplanned.map((k) => ({
 				part_id: k.partId,
 				part_number: k.partNumber,

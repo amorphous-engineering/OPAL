@@ -332,9 +332,10 @@ export function previewCut(
 			usage
 		};
 	};
+	// Tooling is used and returned: one set, not one per work order.
 	const kit = snap.kit.map((k) => {
 		const per = parseQty(k.quantity);
-		return line(k.partId, per, (per * input.quantity) as Qty, null);
+		return k.usage === 'tooling' ? line(k.partId, per, per, 'tooling') : line(k.partId, per, (per * input.quantity) as Qty, null);
 	});
 	// Step kits aggregate by part and usage. Tooling is used and returned: one set, the most that any
 	// one step uses, not one per step or per work order.

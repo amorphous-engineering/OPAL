@@ -304,8 +304,16 @@ export const zProcedureSnapshot = z.object({
 	}),
 	/** Document order. */
 	steps: z.array(zSnapshotStep),
-	/** Parts consumed by the procedure as a whole. */
-	kit: z.array(z.object({ partId: z.number().int(), quantity: zQty })),
+	/** Parts the procedure needs as a whole. */
+	kit: z.array(
+		z.object({
+			partId: z.number().int(),
+			quantity: zQty,
+			/** Absent on a consumed line, and in versions published before the snapshot held it. */
+			usage: z.enum(KIT_USAGES).optional(),
+			notes: z.string().optional()
+		})
+	),
 	/** Parts the procedure produces. */
 	outputs: z.array(z.object({ partId: z.number().int(), quantity: zQty }))
 });
@@ -366,7 +374,9 @@ export const zPartDiff = z.object({
 	name: z.string().nullable(),
 	status: z.enum(['added', 'removed', 'modified']),
 	quantityA: zQty.nullable(),
-	quantityB: zQty.nullable()
+	quantityB: zQty.nullable(),
+	/** Old and new use and notes of a kit line, when they differ. */
+	changes: z.record(z.string(), z.object({ a: z.string().nullable(), b: z.string().nullable() })).optional()
 });
 export type PartDiff = z.infer<typeof zPartDiff>;
 
@@ -653,7 +663,7 @@ const kit = {
 		name: 'procedures.kit.list',
 		method: 'GET',
 		path: '/procedures/:id/kit',
-		summary: 'Parts the procedure consumes as a whole, with stock on hand.',
+		summary: 'Parts the procedure needs as a whole, with stock on hand.',
 		input: zProcedureId,
 		output: z.array(zProcedureKitItem),
 		access: 'signed-in',
@@ -673,7 +683,7 @@ const kit = {
 		name: 'procedures.kit.update',
 		method: 'PATCH',
 		path: '/procedures/:id/kit/:kitId',
-		summary: 'Change the quantity of a kit line.',
+		summary: 'Change quantity, usage or notes of a kit line.',
 		input: z.object({
 			id: zId,
 			kitId: zId,
