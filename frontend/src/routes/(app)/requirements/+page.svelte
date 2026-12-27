@@ -50,6 +50,10 @@
 		params.get('view') === 'list' || stFilter === 'superseded' ? 'list' : 'tree'
 	);
 
+	const queueHref = $derived(
+		data.projectId ? `/requirements/queue?project=${data.projectId}` : '/requirements/queue'
+	);
+
 	function setParam(key: string, value: string | null) {
 		const next = new URL(page.url.href);
 		if (value) next.searchParams.set(key, value);
@@ -196,7 +200,7 @@
 		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		if (e.key === 'b' && data.tree.queueCount) {
 			e.preventDefault();
-			goto('/requirements/queue');
+			goto(queueHref);
 			return;
 		}
 		if (view !== 'tree') return;
@@ -287,12 +291,8 @@
 				: '/requirements/baselines'}>BASELINES</Button
 		>
 		{#if data.tree.queueCount}
-			<Button
-				size="sm"
-				variant="outline"
-				href={data.projectId
-					? `/requirements/queue?project=${data.projectId}`
-					: '/requirements/queue'}>BASELINE QUEUE · {data.tree.queueCount}</Button
+			<Button size="sm" variant="outline" href={queueHref}
+				>BASELINE QUEUE · {data.tree.queueCount}</Button
 			>
 		{/if}
 		{#if session.user?.is_admin && unimported.length}
@@ -309,7 +309,7 @@
 </PageHeader>
 
 <div class="grid grid-cols-[minmax(0,1fr)] gap-4 p-4">
-	<StatusPanel summary={data.summary} />
+	<StatusPanel summary={data.summary} {queueHref} />
 
 	<Section
 		title="REQUIREMENTS"
