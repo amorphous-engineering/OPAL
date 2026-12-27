@@ -197,7 +197,7 @@ export function buildDocument(ctx: Ctx, executionId: number): ExecutionDocument 
 		const complete = completeBlockers(m, st, row, {
 			data: row.se.dataCaptured,
 			hasNote: notes.some((n) => n.stepExecutionId === row.id),
-			hasNc: issues.some((i) => i.raisedStepId === row.id && i.issueType === 'non_conformance')
+			hasNc: issues.some((i) => i.raisedStepId === row.id && i.issueType === 'non_conformance' && i.status !== 'void')
 		});
 		const skipGate = isTerminal(row.se.status) ? null : skipRefusal(ctx, row);
 		const mine = new Map((recs.get(row.id) ?? []).map((r) => [r.slot, r]));

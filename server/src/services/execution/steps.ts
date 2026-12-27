@@ -3,7 +3,7 @@
  * commitment. All gating is in gates.ts and holds.ts.
  */
 import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, forbidden, now } from '@opal/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
 import { execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
@@ -50,14 +50,14 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 	return out;
 }
 
-/** Does the step have a note, or an NC raised from it? Feeds the `out_of_spec` blocker. */
+/** Does the step have a note, or an NC raised from it? A void NC explains nothing. Feeds the `out_of_spec` blocker. */
 export function explanationOf(ctx: Ctx, row: Row, pendingNote?: string | null): { hasNote: boolean; hasNc: boolean } {
 	const hasNote =
 		!!pendingNote?.trim() || !!ctx.db.select({ id: stepNote.id }).from(stepNote).where(eq(stepNote.stepExecutionId, row.id)).get();
 	const hasNc = !!ctx.db
 		.select({ id: issue.id })
 		.from(issue)
-		.where(and(eq(issue.raisedStepId, row.id), eq(issue.issueType, 'non_conformance')))
+		.where(and(eq(issue.raisedStepId, row.id), eq(issue.issueType, 'non_conformance'), ne(issue.status, 'void')))
 		.get();
 	return { hasNote, hasNc };
 }

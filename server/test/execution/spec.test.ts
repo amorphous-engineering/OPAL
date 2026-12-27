@@ -53,6 +53,16 @@ describe('out-of-spec capture', () => {
 		expect((await t.complete(e.id, '1', { dataCaptured: { depth: 12.3 } })).status).toBe(200);
 	});
 
+	test('a void NC does not explain an out-of-spec value', async () => {
+		const t = await setup();
+		const e = await specProc(t);
+		const nc = (await t.nc(e.id, '1', { containment: 'advisory' })).json;
+		await t.ok('POST', `/issues/${nc.id}/void`, { reason: 'wrong step' });
+		const r = await t.complete(e.id, '1', { dataCaptured: { depth: 12.3 } });
+		expect(r.status).toBe(409);
+		expect(r.json.message).toContain('is out of spec');
+	});
+
 	test('a value changed back into spec completes without a note', async () => {
 		const t = await setup();
 		const e = await specProc(t);
