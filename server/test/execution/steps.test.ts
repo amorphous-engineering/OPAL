@@ -359,6 +359,21 @@ describe('presence', () => {
 		expect((await t.ok('GET', `/executions/${e.id}/state`)).roster).toEqual([]);
 	});
 
+	test('a claim ends when the work order is struck, and a struck one takes no new claim', async () => {
+		const t = await setup();
+		const e = await t.cut(await t.published(['A', 'B']));
+		const stepId = await t.stepOf(e.id, '1');
+		await t.ok('POST', `/executions/${e.id}/focus`, { stepId });
+		await t.ok('POST', `/executions/${e.id}/void`, { reason: 'wrong part' });
+		expect((await t.get(e.id)).working).toEqual([]);
+		expect((await t.doc(e.id)).roster).toEqual([]);
+		const late = await t.call('POST', `/executions/${e.id}/focus`, { stepId }, t.benActor);
+		expect(late.status).toBe(409);
+		expect((await t.doc(e.id)).labor.map((r: any) => r.name)).not.toContain('BEN');
+		// Whoever was clocked in can still clock out.
+		expect((await t.call('DELETE', `/executions/${e.id}/focus`)).status).toBe(200);
+	});
+
 	test('the state poll counts leaf steps and reports step statuses', async () => {
 		const t = await setup();
 		const { pid } = await treeProc(t);
