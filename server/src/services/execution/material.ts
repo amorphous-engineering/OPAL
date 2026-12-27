@@ -12,10 +12,10 @@ import {
 	notFound,
 	parseQty
 } from '@opal/shared';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
-import { executionOutput, part, stockMove, stockRecord } from '../../db/schema/index.ts';
+import { componentRemoval, executionOutput, part, stockMove, stockRecord } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 import { nextSerial } from '../designators.ts';
 import { balancesForPart, consumeStock, createStockRecord, produceStock } from '../inventory/index.ts';
@@ -286,6 +286,25 @@ export function produce(
 
 // ---------------------------------------------------------------- reconciliation
 
+/**
+ * Consume moves this order took back: a unit it installed and then returned to stock. Each return
+ * cancels the last install of that unit before it. A unit an earlier order installed cancels none.
+ */
+function returnedMoves(db: Db, executionId: number, rows: DocConsumption[]): Set<number> {
+	const out = new Set<number>();
+	const returns = db
+		.select({ stockId: componentRemoval.stockId, moveId: componentRemoval.returnMoveId })
+		.from(componentRemoval)
+		.where(and(eq(componentRemoval.executionId, executionId), isNotNull(componentRemoval.returnMoveId)))
+		.orderBy(componentRemoval.id)
+		.all();
+	for (const r of returns) {
+		const install = rows.findLast((c) => c.stockId === r.stockId && c.id < r.moveId! && !out.has(c.id));
+		if (install) out.add(install.id);
+	}
+	return out;
+}
+
 /** Planned kit lines replaced by a released redline: `${stepId}:${partId}` to the redline OP. */
 export function struckLines(m: Model): Map<string, Row> {
 	const out = new Map<string, Row>();
@@ -300,14 +319,17 @@ export function struckLines(m: Model): Map<string, Row> {
  * The kit against what was consumed. Expected is the procedure kit and every consumed step kit
  * line, released redline steps included, less the lines a released redline replaced. A replaced
  * line is listed apart with what was consumed at its step before the redline, so that consumption
- * is neither counted against the new plan nor reported as unplanned.
+ * is neither counted against the new plan nor reported as unplanned. A unit put back on the shelf
+ * was not used up.
  */
 export function reconcile(db: Db, m: Model) {
 	const struck = struckLines(m);
 	const consumed = new Map<number, number>();
 	const consumedAt = new Map<string, number>();
-	for (const c of consumptionRows(db, m)) {
-		if (c.usage !== 'consume') continue;
+	const rows = consumptionRows(db, m).filter((c) => c.usage === 'consume');
+	const returned = returnedMoves(db, m.exec.id, rows);
+	for (const c of rows) {
+		if (returned.has(c.id)) continue;
 		const at = `${c.stepId}:${c.partId}`;
 		if (struck.has(at)) {
 			consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));

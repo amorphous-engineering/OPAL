@@ -324,6 +324,36 @@ describe('work on a unit that already exists', () => {
 		expect((await t.call('DELETE', `/executions/${e.id}/units/${named.json.id}`)).status).toBe(409);
 	});
 
+	test('a unit put back on the shelf is not counted as used up by the work order that installed it', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const motor = await unit(t, 'Motor', 'M1');
+		const pid = await launchOps(t, r.part.id, g.id, motor.part.id);
+		const run = async () => {
+			const e = await t.cut(pid);
+			const named = await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+			const at = `/executions/${e.id}/steps/${await t.stepOf(e.id, '1')}`;
+			return {
+				install: () => t.ok('POST', `${at}/consume`, { items: [{ stockId: motor.stock.id, quantity: '1', into: 'rocket' }] }),
+				putBack: () => t.ok('POST', `${at}/removals`, { unitId: named.json.id, stockId: motor.stock.id, quantity: '1', location: 'BENCH' }),
+				consumed: async () => (await t.ok('GET', `/executions/${e.id}/bom`)).kitItems.map((k: any) => k.qtyConsumed)
+			};
+		};
+		const first = await run();
+		await first.install();
+		await first.putBack();
+		expect(await first.consumed()).toEqual(['0']);
+		await first.install();
+		expect(await first.consumed()).toEqual(['1']);
+		// The second order takes out what the first put in, which it never consumed, and puts it in again.
+		const second = await run();
+		await second.putBack();
+		expect(await second.consumed()).toEqual(['0']);
+		await second.install();
+		expect(await second.consumed()).toEqual(['1']);
+	});
+
 	test('lot and bulk parts are scrapped on removal, never put back', async () => {
 		const t = await setup();
 		const r = await unit(t, 'Rocket');
