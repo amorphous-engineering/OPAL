@@ -21,7 +21,7 @@ import type {
 	RequirementVerificationStatus,
 	RequirementWithdrawal
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, ne } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import {
 	auditLog,
@@ -210,6 +210,10 @@ export function tree(ctx: Ctx, projectId?: number): RequirementTree {
 
 // ---- dossier ----
 
+/** Rows that name this one as parent, finished paper included. One of them is enough to keep the row. */
+export const childCount = (ctx: Pick<Ctx, 'db'>, id: number) =>
+	ctx.db.select({ n: count() }).from(requirement).where(eq(requirement.parentId, id)).get()!.n;
+
 export function dossier(ctx: Ctx, r: RequirementRow): RequirementDossier {
 	const chain: RequirementRow[] = [];
 	const seen = new Set([r.id]);
@@ -329,7 +333,7 @@ export function dossier(ctx: Ctx, r: RequirementRow): RequirementDossier {
 		readiness: mutable ? readiness(ctx, r) : null,
 		lint: mutable ? lintRow(r) : [],
 		// What the server checks: links on this row. A link shown from the baseline in force is not one.
-		canDelete: mutable && !children.length && !own.some((a) => a.againstRevision === r.revision)
+		canDelete: mutable && !childCount(ctx, r.id) && !own.some((a) => a.againstRevision === r.revision)
 	};
 }
 

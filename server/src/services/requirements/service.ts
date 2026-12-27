@@ -40,7 +40,7 @@ import {
 } from './lifecycle.ts';
 import { lintRequirement } from './lint.ts';
 import { readiness, readyRows } from './readiness.ts';
-import { eventDetail, eventSummaries, queueItems, redline, summary, tree, dossier, withdrawalsByLink } from './views.ts';
+import { childCount, eventDetail, eventSummaries, queueItems, redline, summary, tree, dossier, withdrawalsByLink } from './views.ts';
 
 const invalid = (field: string, message: string) =>
 	new OpalError(422, 'invalid_input', message, { [field]: message });
@@ -373,7 +373,7 @@ export function deleteRequirement(ctx: Ctx, id: number): { ok: true } {
 			`${r.reqNumber} is ${r.lifecycleState}: cancel or revise it instead of deleting`
 		);
 	}
-	const children = ctx.db.select({ n: count() }).from(requirement).where(eq(requirement.parentId, id)).get()!.n;
+	const children = childCount(ctx, id);
 	if (children) {
 		throw conflict('requirement_in_use', `Requirement has ${children} child requirement(s); re-parent them first`);
 	}

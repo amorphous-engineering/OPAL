@@ -392,6 +392,20 @@ describe('deleting', () => {
 		expect(res.body.message).toContain('unassign');
 	});
 
+	test('DELETE is offered only when the server accepts it, also when the only child is superseded', async () => {
+		const { req, call, baseline } = await setup();
+		const parent = await req();
+		const child = await req({ parentId: parent.id });
+		await baseline(child.id);
+		const next = (await call('POST', `/requirements/${child.id}/revise`)).body;
+		await call('PATCH', `/requirements/${next.id}`, { parentId: null });
+		await baseline(next.id);
+		const d = (await call('GET', `/requirements/${parent.id}/dossier`)).body;
+		expect(d.children).toEqual([]);
+		expect(d.canDelete).toBe(false);
+		expect((await call('DELETE', `/requirements/${parent.id}`)).status).toBe(409);
+	});
+
 	test('a deleted number is never reused', async () => {
 		const { req, call } = await setup();
 		const a = await req();
