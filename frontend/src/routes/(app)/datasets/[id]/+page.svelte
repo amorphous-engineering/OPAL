@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import { opal } from '#lib/api.js';
@@ -54,14 +55,19 @@
 	let projectId = $state(0);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
+	// Seeded when EDIT opens and when the page turns to another dataset, not on each load: a point
+	// added meanwhile reloads the dataset. `id` changes only with the dataset; `ds` is new each load.
+	const id = $derived(ds.id);
 	$effect(() => {
-		if (editing) {
+		void id;
+		if (!editing) return;
+		untrack(() => {
 			name = ds.name;
 			description = ds.description ?? '';
 			procedure = ds.procedureId ? String(ds.procedureId) : '';
 			projectId = ds.projectId;
 			error = null;
-		}
+		});
 	});
 
 	async function save(e: SubmitEvent) {
