@@ -183,3 +183,6 @@ No other record can own a file. A new record type gets files by declaring its ru
 ## Reference data
 
 Supplier, workcenter, project, user, dataset definition. These are directory entries, not commitments. They open for reading, and EDIT reveals the fields. Delete sits under MORE and only appears when nothing refers to the entry. A data point captured in a dataset is struck with a reason, not deleted. Once a dataset has points, each field keeps its name, type and unit, because the recorded values are read by them. A new field can still be added.
+Supplier, workcenter, project, user, dataset definition. These are directory entries, not commitments. They open for reading, and EDIT reveals the fields. Delete sits under MORE and only appears when nothing refers to the entry. A data point captured in a dataset is struck with a reason, not deleted.
+
+A role keeps its name while a sign-off of a published version or a draft names it. A sign-off finds its role by name. A new name is a new role.
