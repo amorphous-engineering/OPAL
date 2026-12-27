@@ -112,8 +112,9 @@ export class ExecutionStore implements DocController {
 		this.noteBodies = read(this.key('note'), {});
 	}
 
+	/** Per person: on a shared bench computer, nobody signs what the last one typed. */
 	private key(kind: string) {
-		return `opal.exec.${this.id}.${kind}`;
+		return `opal.exec.${this.id}.${this.viewerId ?? 0}.${kind}`;
 	}
 
 	// ---------- derived ----------
