@@ -389,6 +389,18 @@ describe('acceptance', () => {
 		expect(again.body.message).toContain("cannot accept from disposition 'accepted'");
 	});
 
+	test('a closed risk is reopened with a reason before it is accepted', async () => {
+		const t = await setup();
+		const r = await ready(t);
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'closed', note: 'design changed' });
+		expect((await t.call('GET', `/risks/${r.id}/readiness`)).body.ready).toBe(false);
+		const x = await t.call('POST', `/risks/${r.id}/accept`, {});
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain("disposition 'closed'");
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'open', note: 'back in scope' });
+		expect((await t.call('POST', `/risks/${r.id}/accept`, {})).status).toBe(200);
+	});
+
 	test('the rationale is frozen while accepted', async () => {
 		const t = await setup();
 		const r = await ready(t);

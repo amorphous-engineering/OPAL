@@ -175,7 +175,8 @@ function scenarioDetail(r: RiskRow): string | null {
 	return missing.length ? `missing: ${missing.join(', ')}` : null;
 }
 
-const UNACCEPTABLE = ['accepted', 'realized'];
+/** A closed risk is reopened first: that is the move that takes a reason. */
+const UNACCEPTABLE = ['accepted', 'realized', 'closed'];
 
 export function readinessOf(r: RiskRow): RiskReadiness {
 	const detail = scenarioDetail(r);
