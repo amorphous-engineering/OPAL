@@ -16,3 +16,23 @@ export function raiseWorkOrderCounter(sqlite: Database): void {
 		HAVING top IS NOT NULL
 		ON CONFLICT (prefix) DO UPDATE SET last_value = excluded.last_value WHERE excluded.last_value > last_value`);
 }
+
+/**
+ * A migration that rebuilds a table starts its id counter over from the rows that are left, so the
+ * id of a deleted record would come back and bring that record's history. The audit log names every
+ * id ever written, and nothing is removed from it.
+ */
+export function raiseIdCounters(sqlite: Database): void {
+	const tables = sqlite.query("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%AUTOINCREMENT%'").all() as { name: string }[];
+	for (const { name } of tables) {
+		const { top } = sqlite.query('SELECT max(entity_id) AS top FROM audit_log WHERE entity = ?').get(name) as { top: number | null };
+		if (top !== null) raiseIdCounter(sqlite, name, top);
+	}
+}
+
+/** SQLite has no row for a table that never held one. */
+export function raiseIdCounter(sqlite: Database, table: string, top: number): void {
+	const row = sqlite.query('SELECT seq FROM sqlite_sequence WHERE name = ?').get(table) as { seq: number } | null;
+	if (!row) sqlite.query('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(table, top);
+	else if (row.seq < top) sqlite.query('UPDATE sqlite_sequence SET seq = ? WHERE name = ?').run(top, table);
+}

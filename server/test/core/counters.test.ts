@@ -1,11 +1,11 @@
 /** Numbers and ids are handed out once, also after an import or an upgrade. */
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../../src/app.ts';
-import { type Db, openDb } from '../../src/db/client.ts';
+import { type Db, MIGRATIONS_DIR, openDb } from '../../src/db/client.ts';
 import { importInPlace } from '../../src/import/index.ts';
 
 const dirs: string[] = [];
@@ -81,5 +81,47 @@ describe('the work order counter after a 1.x import', () => {
 		counter(path, right + 40);
 		openDb(path).$client.close();
 		expect(counter(path)).toBe(right + 40);
+	}, 60_000);
+});
+
+describe('record ids after an upgrade that rebuilds a table', () => {
+	const T = '2026-11-20T10:00:00.000Z';
+
+	/** A database from before the part table was rebuilt. Of its parts, only those in `kept` were not deleted. */
+	function older(ids: number[], kept: number[]): string {
+		const migrations = tempDir();
+		cpSync(MIGRATIONS_DIR, migrations, { recursive: true });
+		const journalPath = join(migrations, 'meta/_journal.json');
+		const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { tag: string }[] };
+		journal.entries = journal.entries.slice(0, journal.entries.findIndex((e) => e.tag === '0018_project_roles') + 1);
+		writeFileSync(journalPath, JSON.stringify(journal));
+		const path = join(tempDir(), 'opal.db');
+		const db = openDb(path, migrations).$client;
+		db.run("INSERT INTO user (id, username, name, is_admin, created_at, updated_at) VALUES (1, 'ada', 'Ada', 1, ?, ?)", [T, T]);
+		for (const id of ids) {
+			db.run("INSERT INTO part (id, internal_pn, name, unit_of_measure, tracking_type, procurement, tier, state, created_at, updated_at) VALUES (?, ?, 'Valve', 'ea', 'bulk', 'buy', 1, 'draft', ?, ?)", [id, `PN-1-000000000${id}`, T, T]);
+			db.run("INSERT INTO audit_log (at, entity, entity_id, action, op, actor_user_id) VALUES (?, 'part', ?, 'create', 'parts.create', 1)", [T, id]);
+			if (kept.includes(id)) continue;
+			db.run('DELETE FROM part WHERE id = ?', [id]);
+			db.run("INSERT INTO audit_log (at, entity, entity_id, action, op, actor_user_id) VALUES (?, 'part', ?, 'delete', 'parts.delete', 1)", [T, id]);
+		}
+		db.close();
+		return path;
+	}
+	async function newPart(path: string) {
+		const db = openDb(path);
+		const call = client(db);
+		const { id } = (await call('POST', '/parts', { name: 'Washer', tier: 1 })).body;
+		const history = (await call('GET', `/parts/${id}/history`)).body.items.length;
+		db.$client.close();
+		return { id, history };
+	}
+
+	test('a new part does not get the id and the history of a deleted one', async () => {
+		expect(await newPart(older([1, 2], [1]))).toEqual({ id: 3, history: 1 });
+	}, 60_000);
+
+	test('the same holds when every part was deleted', async () => {
+		expect(await newPart(older([1, 2], []))).toEqual({ id: 3, history: 1 });
 	}, 60_000);
 });
