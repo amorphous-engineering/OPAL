@@ -28,7 +28,6 @@
 		items: {
 			part_id: number;
 			quantity_available: number;
-			uom: string | null;
 			available_locations: {
 				inventory_record_id: number;
 				opal_number: string | null;
@@ -81,7 +80,6 @@
 				items: k.items.map((i) => ({
 					part_id: i.partId,
 					quantity_available: Number(i.quantityAvailable),
-					uom: i.uom,
 					available_locations: i.locations.map((l) => ({
 						inventory_record_id: l.stockId,
 						opal_number: l.opalNumber,
@@ -100,11 +98,12 @@
 				const p = pick[k.part_id];
 				const usable = !p?.record || stock.some((l) => String(l.inventory_record_id) === p.record);
 				if (p?.need === need && usable) continue;
-				// Oldest stock first. Draw what it holds, and the rest comes from the next oldest.
+				// Oldest stock first. Draw what it holds, and the rest comes from the next oldest. A part
+				// with no stock draws 0, so it does not hold back the other lines.
 				const oldest = stock[0];
 				pick[k.part_id] = {
 					record: oldest ? String(oldest.inventory_record_id) : '',
-					qty: String(oldest ? Math.min(need, oldest.quantity) : need),
+					qty: String(oldest ? Math.min(need, oldest.quantity) : 0),
 					need
 				};
 			}
@@ -125,7 +124,10 @@
 			.map((k) => ({ k, p: pick[k.part_id] }))
 			.filter(({ p }) => p && Number(p.qty) > 0)
 			.map(({ p }) => ({ inventory_record_id: Number(p.record), quantity: Number(p.qty) }));
-		if (!items.length) return;
+		if (!items.length) {
+			toastError(new Error('Enter a quantity for at least one part'));
+			return;
+		}
 		if (items.some((i) => !i.inventory_record_id)) {
 			toastError(new Error('Select a source for every part'));
 			return;
@@ -287,14 +289,16 @@
 										<td class="max-w-64 px-3 py-1.5">
 											{#if canConsume && remaining(k) > 0}
 												<StockPicker
-													records={it?.available_locations.map((l) => ({
-														id: l.inventory_record_id,
-														opal_number: l.opal_number,
-														location: l.location,
-														lot_number: l.lot_number,
-														quantity: l.quantity,
-														uom: it.uom
-													}))}
+													records={avail
+														? (it?.available_locations ?? []).map((l) => ({
+																id: l.inventory_record_id,
+																opal_number: l.opal_number,
+																location: l.location,
+																lot_number: l.lot_number,
+																quantity: l.quantity,
+																uom: k.uom
+															}))
+														: undefined}
 													value={pick[k.part_id]?.record ?? ''}
 													label={`Source for ${k.part_name}`}
 													onpick={(record) => (pick[k.part_id] = { ...pick[k.part_id], record })}
