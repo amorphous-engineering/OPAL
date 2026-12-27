@@ -6,7 +6,8 @@ import {
 	balancesForPart,
 	consumeStock,
 	onHandForPart,
-	receiveStock
+	receiveStock,
+	today
 } from '../../src/services/inventory/index.ts';
 import { makePart, receive, setup } from './helpers.ts';
 
@@ -192,6 +193,21 @@ describe('transfer', () => {
 		expect(r.body.target.opalNumber).toBe(dst.opalNumber);
 		expect(r.body.target.balance).toBe('8');
 		expect(r.body.source.balance).toBe('0');
+	});
+
+	test('stock never merges into stock with another expiry, or with none', async () => {
+		const s = await setup();
+		for (const there of [today(300), null]) {
+			const p = makePart(s.db);
+			const old = await receive(s, p.id, '5', 'A1', { expirationDate: today(-30) });
+			const good = await receive(s, p.id, '3', 'B2', { expirationDate: there });
+			const move = (quantity: string) => s.call('POST', '/inventory/transfer', { sourceId: old.id, targetLocation: 'B2', quantity });
+			const split = (await move('2')).body.target;
+			expect(split).toMatchObject({ balance: '2', location: 'B2', expirationDate: today(-30), isExpired: true });
+			// The rest joins the part of it that is there already.
+			expect((await move('3')).body.target).toMatchObject({ opalNumber: split.opalNumber, balance: '5', isExpired: true });
+			expect((await s.call('GET', `/inventory/${good.id}`)).body).toMatchObject({ balance: '3', expirationDate: there });
+		}
 	});
 
 	test('a move never changes the lot of a record that has one, whole or part, here or elsewhere', async () => {
