@@ -463,6 +463,33 @@ describe('what a backup holds', () => {
 	});
 });
 
+describe('what a plugin does to its own files does not stop the backup of the records', () => {
+	const asUser = process.platform === 'win32' || process.getuid?.() === 0 ? test.skip : test;
+	for (const kind of ['file', 'folder'] as const) {
+		asUser(`a ${kind} OPAL may not read is left out and named, and the rest restores`, async () => {
+			const i = await small();
+			const data = join(i.dir, 'plugin-data', 'echo');
+			mkdirSync(data, { recursive: true });
+			writeFileSync(join(data, 'state.json'), '{}');
+			const locked = join(data, 'locked');
+			if (kind === 'file') writeFileSync(locked, 'x');
+			else mkdirSync(locked);
+			chmodSync(locked, 0);
+			try {
+				const { path, warnings } = takeBackup(join(tempDir(), 'b'));
+				expect(warnings.join('\n')).toContain(locked);
+				i.close();
+				process.env.OPAL_DATA_DIR = join(tempDir(), 'r');
+				restoreBackup(path);
+				expect(existsSync(join(process.env.OPAL_DATA_DIR, 'opal.db'))).toBe(true);
+				expect(readFileSync(join(process.env.OPAL_DATA_DIR, 'plugin-data', 'echo', 'state.json'), 'utf8')).toBe('{}');
+			} finally {
+				chmodSync(locked, 0o700);
+			}
+		});
+	}
+});
+
 describe('one bad attachment file does not stop the backup of every other record', () => {
 	test('a missing attachment file is left out and named, and --keep keeps the older backup that holds it', async () => {
 		const i = await small();
