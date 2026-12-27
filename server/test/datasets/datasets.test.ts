@@ -268,6 +268,13 @@ describe('csv', () => {
 		expect(ok.status).toBe(200);
 	});
 
+	test('import refuses a column name longer than any field name, by its position', async () => {
+		const { api, ds } = await make([num({ name: 'p' })]);
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: `p,${'x'.repeat(300)}\n1,2\n` });
+		expect(r.status).toBe(422);
+		expect(r.json.fields).toEqual({ 'column 2': 'The name of column 2 is longer than 255 characters' });
+	});
+
 	test('import refuses a CSV over the size cap', async () => {
 		const { api, ds } = await make([num({ name: 'p' })]);
 		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'p\n' + '1\n'.repeat(1_000_000) });

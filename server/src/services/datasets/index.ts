@@ -1,6 +1,7 @@
 /** Datasets and their data points. */
 import {
 	MAX_IMPORT_POINTS,
+	MAX_SHORT,
 	OpalError,
 	conflict,
 	notFound,
@@ -336,6 +337,12 @@ export function importPoints(ctx: Ctx, id: number, text: string) {
 	if (header.length > maxCols) {
 		const m = `At most ${maxCols} columns: one per field, recorded_at and out_of_spec`;
 		throw new OpalError(422, 'invalid_input', m, { csv: m });
+	}
+	// No field name is this long. Refused by its position, before any pattern reads the text.
+	const long = header.findIndex((h) => h.length > MAX_SHORT);
+	if (long >= 0) {
+		const m = `The name of column ${long + 1} is longer than ${MAX_SHORT} characters`;
+		throw new OpalError(422, 'invalid_input', m, { [`column ${long + 1}`]: m });
 	}
 	const byName = new Map(ds.schema.fields.map((f) => [f.name.toLowerCase(), f]));
 	const seen = new Set<string>();
