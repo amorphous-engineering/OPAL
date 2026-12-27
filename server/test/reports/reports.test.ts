@@ -85,6 +85,16 @@ describe('overview', () => {
 		expect(o.purchases.items[0]).toMatchObject({ overdue: true, linesOpen: 1 });
 	});
 
+	test('a struck line is not an open line of an order that awaits receipt', async () => {
+		const s = await setup();
+		const po = await orderedPo(s, makePart(s.db).id, '3');
+		const other = await s.call('POST', `/purchases/${po.id}/lines`, { partId: makePart(s.db).id, qtyOrdered: '1' });
+		const open = async () => (await s.call('GET', '/overview')).body.purchases.items[0].linesOpen;
+		expect(await open()).toBe(2);
+		expect((await s.call('POST', `/purchases/${po.id}/lines/${other.body.id}/cancel`, { reason: 'r' })).status).toBe(200);
+		expect(await open()).toBe(1);
+	});
+
 	test('expired stock and overdue calibration need attention; stock expiring later is not flagged', async () => {
 		const s = await setup();
 		const p = makePart(s.db);

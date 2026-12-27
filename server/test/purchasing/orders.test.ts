@@ -461,6 +461,19 @@ describe('listing', () => {
 		const item = (await s.call('GET', '/purchases')).body.items[0];
 		expect(item).toMatchObject({ totalLines: 1, linesComplete: 1, totalCost: '1.5' });
 	});
+
+	test('a line struck before anything arrived does not count as received; one struck after a delivery does', async () => {
+		const s = await setup();
+		const none = await orderedPo(s, makePart(s.db).id, '5');
+		await setStatus(s, none.id, 'cancelled');
+		const short = await orderedPo(s, makePart(s.db).id, '5');
+		await s.call('POST', `/purchases/${short.id}/lines`, { partId: makePart(s.db).id, qtyOrdered: '1' });
+		await recv(s, short.id, [{ lineId: short.lines[0].id, quantity: '2', location: 'A' }]);
+		await s.call('POST', `/purchases/${short.id}/close-short`, { reason: 'r' });
+		const items = (await s.call('GET', '/purchases?sort=reference&dir=asc')).body.items;
+		expect(items[0]).toMatchObject({ status: 'cancelled', totalLines: 1, linesComplete: 0, linesOpen: 0 });
+		expect(items[1]).toMatchObject({ status: 'closed_short', totalLines: 2, linesComplete: 1, linesOpen: 0 });
+	});
 });
 
 describe('part references', () => {

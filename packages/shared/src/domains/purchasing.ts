@@ -263,7 +263,10 @@ export const zPurchaseListItem = z.object({
 	orderedAt: zTimestamp.nullable(),
 	receivedAt: zTimestamp.nullable(),
 	totalLines: z.number().int(),
+	/** Lines received. A line struck before anything arrived is neither complete nor open. */
 	linesComplete: z.number().int(),
+	/** Lines that still wait for goods. */
+	linesOpen: z.number().int(),
 	totalCost: zPurchaseMoney.nullable(),
 	createdAt: zTimestamp
 });

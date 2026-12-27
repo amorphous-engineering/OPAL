@@ -163,7 +163,7 @@ registerOverviewSection('purchases', (ctx) => {
 			status: p.status,
 			targetDate: p.targetDate,
 			overdue: p.isOverdue,
-			linesOpen: p.totalLines - p.linesComplete,
+			linesOpen: p.linesOpen,
 			href: `/purchases/${p.id}`
 		})),
 		total: rows.length,

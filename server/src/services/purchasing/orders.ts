@@ -333,6 +333,8 @@ export function listPurchases(
 				.all()
 		: [];
 	const got = receivedByLine(ctx, lineRows.map((l) => l.id));
+	const arrived = (l: LineRow) => got.get(l.id) ?? 0;
+	const waits = (l: LineRow) => outstandingOf(l, arrived(l)) > 0;
 	const items: PurchaseListItem[] = rows.map(({ p, sup }) => {
 		const lines = lineRows.filter((l) => l.purchaseId === p.id);
 		return {
@@ -347,7 +349,8 @@ export function listPurchases(
 			orderedAt: p.orderedAt,
 			receivedAt: p.receivedAt,
 			totalLines: lines.length,
-			linesComplete: lines.filter((l) => outstandingOf(l, got.get(l.id) ?? 0) <= 0).length,
+			linesComplete: lines.filter((l) => arrived(l) > 0 && !waits(l)).length,
+			linesOpen: lines.filter(waits).length,
 			totalCost: costOfLines(lines),
 			createdAt: p.createdAt
 		};
