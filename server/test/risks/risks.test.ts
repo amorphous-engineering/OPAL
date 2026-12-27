@@ -882,6 +882,26 @@ describe('realized and closed risks are not edited by default', () => {
 		expect(h[0].by).toBe('ABBY');
 	});
 
+	test('History shows each field that a correction changed, with the earlier value and the reason', async () => {
+		const t = await setup();
+		const r = await realize(t);
+		const other = createTestProject(t.db, 'B');
+		await t.call('POST', `/risks/${r.id}/correct`, { title: 'Pump leak', reason: 'named the wrong item' });
+		await t.call('POST', `/risks/${r.id}/correct`, { description: 'Seat scored', watchThreshold: '2 bar', projectId: other.id, reason: 'late facts' });
+		const h = (await t.call('GET', `/risks/${r.id}/history`)).body;
+		expect(h.slice(0, 2).map((x: any) => [x.note, x.changes])).toEqual([
+			[
+				'late facts',
+				[
+					{ field: 'project', from: 'TP', to: 'B' },
+					{ field: 'description', from: null, to: 'Seat scored' },
+					{ field: 'watchThreshold', from: null, to: '2 bar' }
+				]
+			],
+			['named the wrong item', [{ field: 'title', from: 'Valve leak', to: 'Pump leak' }]]
+		]);
+	});
+
 	test('only a realized risk is corrected', async () => {
 		const t = await setup();
 		const r = await t.mk();

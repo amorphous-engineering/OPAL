@@ -448,11 +448,26 @@ const HISTORY_FIELDS = [
 	'consequence',
 	'ownerId'
 ] as const;
-const HISTORY_LABEL: Record<string, string> = { ownerId: 'owner' };
+/** A correction reaches every field, and the page promises that the earlier value stays in History. */
+const CORRECTED_FIELDS = [
+	...HISTORY_FIELDS,
+	'title',
+	'projectId',
+	'description',
+	'acceptanceRationale',
+	'watchObservable',
+	'watchThreshold',
+	'watchContingency'
+] as const;
+type HistoryField = (typeof CORRECTED_FIELDS)[number];
+const HISTORY_LABEL: Partial<Record<HistoryField, string>> = { ownerId: 'owner', projectId: 'project' };
 /** Operations whose reason is kept in `dispositionNote`; History shows it beside the change. */
 const NOTED_OPS = new Set(['risks.setDisposition', 'risks.withdrawAcceptance', 'risks.correct']);
 
-/** Every change to score, disposition, statement or owner from the audit log, newest first. */
+/**
+ * Every change to score, disposition, statement or owner from the audit log, newest first, and every
+ * change a correction made.
+ */
 export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 	load(ctx, id);
 	const entries = ctx.db
@@ -464,11 +479,13 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 	const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 	const userIds = new Set<number>();
 	const partIds = new Set<number>();
+	const projectIds = new Set<number>();
 	for (const e of entries) {
 		if (e.actorUserId) userIds.add(e.actorUserId);
 		for (const b of [obj(e.before), obj(e.after)]) {
 			if (typeof b.ownerId === 'number') userIds.add(b.ownerId);
 			if (typeof b.assetPartId === 'number') partIds.add(b.assetPartId);
+			if (typeof b.projectId === 'number') projectIds.add(b.projectId);
 		}
 	}
 	const names = new Map(
@@ -491,22 +508,25 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 					.map((p) => [p.id, p.pn] as const)
 			: []
 	);
+	const projects = projectRefs(ctx.db, [...projectIds]);
 	// Two columns name one asset, so a move from one to the other is one change.
-	const stored = (row: Record<string, unknown>, f: (typeof HISTORY_FIELDS)[number]) =>
+	const stored = (row: Record<string, unknown>, f: HistoryField) =>
 		(f === 'asset' ? (row.assetPartId ?? row.assetText) : row[f]) ?? null;
-	const shown = (f: (typeof HISTORY_FIELDS)[number], v: unknown) =>
-		(typeof v === 'number' && f === 'ownerId'
-			? (names.get(v) ?? null)
-			: typeof v === 'number' && f === 'asset'
-				? (partNumbers.get(v) ?? null)
-				: v) as string | number | null;
+	const shown = (f: HistoryField, v: unknown): string | number | null => {
+		if (typeof v === 'number') {
+			if (f === 'ownerId') return names.get(v) ?? null;
+			if (f === 'asset') return partNumbers.get(v) ?? null;
+			if (f === 'projectId') return projects.get(v)?.code ?? null;
+		}
+		return v as string | number | null;
+	};
 	const out: RiskHistoryRow[] = [];
 	for (const e of entries) {
 		if (e.action === 'delete') continue;
 		const before = obj(e.before);
 		const after = obj(e.after);
 		const changes: RiskHistoryRow['changes'] = [];
-		for (const f of HISTORY_FIELDS) {
+		for (const f of e.op === 'risks.correct' ? CORRECTED_FIELDS : HISTORY_FIELDS) {
 			const from = e.action === 'create' ? null : stored(before, f);
 			const to = stored(after, f);
 			if (from === to) continue;

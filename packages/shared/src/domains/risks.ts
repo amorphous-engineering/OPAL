@@ -423,7 +423,8 @@ export const risks = {
 		name: 'risks.history',
 		method: 'GET',
 		path: '/risks/:id/history',
-		summary: 'Score, residual, disposition and owner changes from the audit log, newest first.',
+		summary:
+			'Score, residual, disposition, statement and owner changes from the audit log, newest first. A correction lists every field it changed.',
 		input: z.object(idParam),
 		output: z.array(zRiskHistoryRow),
 		access: 'signed-in',

@@ -234,7 +234,14 @@
 		condition: 'Condition',
 		departure: 'Departure',
 		consequence: 'Consequence',
-		asset: 'Asset'
+		asset: 'Asset',
+		title: 'Title',
+		project: 'Project',
+		description: 'Narrative',
+		acceptanceRationale: 'Rationale',
+		watchObservable: 'Watch observable',
+		watchThreshold: 'Watch threshold',
+		watchContingency: 'Watch contingency'
 	};
 	const historyColumns: Column<RiskHistoryRow>[] = [
 		{ key: 'at', label: 'When', width: '10rem' },
