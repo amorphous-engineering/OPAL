@@ -13,6 +13,59 @@ describe('part numbering', () => {
 		expect((await api('GET', '/parts/next-pn?tier=1')).json.partNumber).toBe('PN-1-0004');
 	});
 
+	describe('in a format without the tier code, where the tiers share their numbers', () => {
+		async function shared() {
+			const s = await setup();
+			s.configureProject({
+				tiers: [
+					{ level: 1, name: 'Flight', code: 'F' },
+					{ level: 2, name: 'Ground', code: 'G' },
+					{ level: 3, name: 'Bulk', code: 'B' }
+				],
+				part_numbering: { prefix: 'OP', separator: '-', sequence_digits: 4, format: '{prefix}{sep}{sequence}' }
+			});
+			return s;
+		}
+
+		test('the number of a deleted draft is skipped by every tier and by the preview', async () => {
+			const { api, create } = await shared();
+			const gone = await create({ name: 'Old', tier: 1 });
+			expect(gone.internalPn).toBe('OP-0001');
+			expect((await api('DELETE', `/parts/${gone.id}`)).status).toBe(200);
+			expect((await api('GET', '/parts/next-pn?tier=2')).json.partNumber).toBe('OP-0002');
+			const next = await create({ name: 'New', tier: 2 });
+			expect(next.internalPn).toBe('OP-0002');
+			expect((await api('DELETE', `/parts/${next.id}`)).status).toBe(200);
+		});
+
+		test('the number a tier change gave up is skipped by every tier', async () => {
+			const { api, create } = await shared();
+			const draft = await create({ name: 'Mover', tier: 1 });
+			expect((await api('PATCH', `/parts/${draft.id}`, { tier: 2 })).json.internalPn).toBe('OP-0002');
+			expect((await create({ name: 'New', tier: 3 })).internalPn).toBe('OP-0003');
+		});
+	});
+
+	test('a tier code that moves to another tier does not bring its deleted numbers back', async () => {
+		const { api, create, configureProject } = await setup();
+		configureProject({
+			tiers: [
+				{ level: 1, name: 'Flight', code: 'F' },
+				{ level: 2, name: 'Ground', code: 'G' }
+			],
+			part_numbering: { prefix: 'OP', separator: '-', sequence_digits: 4, format: '{prefix}{sep}{tier_code}{sep}{sequence}' }
+		});
+		const gone = await create({ name: 'Old', tier: 1 });
+		expect(gone.internalPn).toBe('OP-F-0001');
+		await api('DELETE', `/parts/${gone.id}`);
+		const org = (await api('GET', '/settings/organization')).json;
+		org.tiers[0].code = 'X';
+		org.tiers[1].code = 'F';
+		const saved = await api('PUT', '/settings/organization', { name: org.name, tiers: org.tiers, partNumbering: org.partNumbering });
+		expect(saved.status).toBe(200);
+		expect((await create({ name: 'New', tier: 2 })).internalPn).toBe('OP-F-0002');
+	});
+
 	test('the next-number preview does not use the number up', async () => {
 		const { api, create } = await setup();
 		const first = (await api('GET', '/parts/next-pn?tier=1')).json;

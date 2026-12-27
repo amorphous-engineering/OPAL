@@ -19,15 +19,6 @@ type Row = typeof part.$inferSelect;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function retired(db: Db, pn: string): boolean {
-	return db.select({ id: retiredPartNumber.id }).from(retiredPartNumber).where(eq(retiredPartNumber.internalPn, pn)).get() !== undefined;
-}
-
-/** A number on record: a part holds it, or a deleted or replaced part held it. */
-function taken(db: Db, pn: string): boolean {
-	return pnExists(db, pn) || retired(db, pn);
-}
-
 export interface Family {
 	base: string;
 	joiner: string;
@@ -41,7 +32,7 @@ export function familyOf(db: Db, pn: string): Family {
 	// Outside the current scheme (an older format, an import): a suffix counts when the
 	// number before it is on record, else the number is a base of its own.
 	const m = joiner ? new RegExp(`^(.+)${esc(joiner)}\\d{3}$`).exec(pn) : null;
-	if (m && taken(db, m[1]!)) return { base: m[1]!, joiner };
+	if (m && pnExists(db, m[1]!)) return { base: m[1]!, joiner };
 	return { base: pn, joiner };
 }
 
@@ -102,7 +93,7 @@ export function nextVariantNumber(ctx: Pick<Ctx, 'db'>, f: Family): string {
 		const code = nextValue(ctx, familyKey(f.base));
 		if (code > MAX_VARIANT) throw exhausted(f);
 		const pn = numberOf(f, code);
-		if (!taken(ctx.db, pn)) return pn;
+		if (!pnExists(ctx.db, pn)) return pn;
 	}
 	throw exhausted(f);
 }
@@ -111,7 +102,7 @@ export function nextVariantNumber(ctx: Pick<Ctx, 'db'>, f: Family): string {
 export function peekVariantNumber(db: Db, f: Family): string | null {
 	for (let code = lastCode(db, f) + 1; code <= MAX_VARIANT; code++) {
 		const pn = numberOf(f, code);
-		if (!taken(db, pn)) return pn;
+		if (!pnExists(db, pn)) return pn;
 	}
 	return null;
 }
