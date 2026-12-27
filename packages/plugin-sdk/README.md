@@ -76,7 +76,7 @@ On Linux a plugin normally runs confined. Write it to work both ways:
 
 - Keep files in `dataDir`. It is the only place a plugin can write. `HOME` and `TMPDIR` point inside it, and `/tmp` is out of reach. OPAL makes `TMPDIR` before each start; while anything but a folder is there, the plugin does not start.
 - Everything the plugin loads must be in its own repository. Parent folders are out of reach, so bundle dependencies into `dist/`.
-- System programs under `/usr` run, and they inherit the same limits.
+- System programs under `/usr` run, and they inherit the same limits. OPAL stops only the plugin's own process, so end each program you started when the plugin gets `SIGTERM`.
 - Network connections work. Unix sockets do not, and neither do `chmod` and `chown` by path, kernel keyrings or `io_uring`. Set a new file's mode when you create it.
 
 ## Permissions

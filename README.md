@@ -123,6 +123,7 @@ The plugin page shows which applies under **Confinement**, from what the server 
 - open any network connection, including to other programs and other plugins on this computer, and to anything your network lets this computer reach;
 - use every permission and secret you gave it;
 - use up memory, CPU and disk;
+- start a program that keeps running after you disable or remove the plugin. The plugin's token stops working then, but the program keeps the secrets it was given;
 - see other processes' command lines and read world-readable system files;
 - learn the size and times of a file in the data folder if it knows the name;
 - on a kernel before 6.12, as the same OS user, send signals to OPAL and your other processes, which can stop them.
