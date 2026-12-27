@@ -340,6 +340,11 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 	// The reason it closed is on the record, so the record stays.
 	if (row.disposition === 'closed')
 		throw conflict('risk_state', `${row.riskNumber} is closed, so it stays in the register`);
+	// The foreign key would take these lines too, but with no audit row.
+	const lines = ctx.db.select({ id: issueLink.id }).from(issueLink).where(eq(issueLink.riskId, id)).all();
+	const refs = ctx.db.select({ id: riskReference.id }).from(riskReference).where(eq(riskReference.riskId, id)).all();
+	for (const l of lines) remove(ctx, issueLink, l.id);
+	for (const x of refs) remove(ctx, riskReference, x.id);
 	remove(ctx, risk, id);
 	return { ok: true };
 }

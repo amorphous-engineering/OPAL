@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { apiToken, risk, riskReference } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, risk, riskReference } from '../../src/db/schema/index.ts';
 import { createTestProject } from '../helpers/project.ts'; // added by projects
 import { setup } from './helpers.ts';
 
@@ -812,6 +812,17 @@ describe('issues linked to risks', () => {
 		await t.call('POST', `/risks/${r.id}/issues`, { issueId: i.id });
 		await t.call('DELETE', `/risks/${r.id}`);
 		expect((await t.call('GET', `/issues/${i.id}`)).body.links).toHaveLength(0);
+	});
+
+	test('each link and reference that leaves with a deleted risk has its own audit row', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		const i = await t.mkIssue();
+		await t.call('POST', `/risks/${r.id}/issues`, { issueId: i.id });
+		await t.call('POST', `/risks/${r.id}/references`, { type: 'opal', value: 'OPAL-42' });
+		expect((await t.call('DELETE', `/risks/${r.id}`)).status).toBe(200);
+		const gone = t.db.select().from(auditLog).where(eq(auditLog.action, 'delete')).all();
+		expect(gone.map((a) => a.entity).sort()).toEqual(['issue_link', 'risk', 'risk_reference']);
 	});
 });
 
