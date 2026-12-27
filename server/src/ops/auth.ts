@@ -522,10 +522,11 @@ export const authImpls = [
 	}),
 
 	implement(contracts.auth.oauth.approve, (ctx, input) => {
+		if (ctx.actor.kind !== 'user') throw forbidden();
 		oauthClient(input);
 		const problem = requestProblem(input);
 		if (problem) return { redirectTo: errorRedirect(input, problem, 'The authorization request is not valid.') };
-		return { redirectTo: issueCode(userId(ctx), input) };
+		return { redirectTo: issueCode(ctx.actor, input) };
 	}),
 
 	// ------------------------------------------------------------ API tokens

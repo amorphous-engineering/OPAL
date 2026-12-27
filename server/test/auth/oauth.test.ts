@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
+import { hashPassword } from '../../src/auth/tokens.ts';
 import { apiToken } from '../../src/db/schema/index.ts';
-import { adminSession, harness, type Harness } from './helpers.ts';
+import { adminSession, harness, type Harness, makeUser, signIn } from './helpers.ts';
 
 const ORIGIN = { origin: 'http://opal.test' };
 const REDIRECT = 'http://127.0.0.1:33418/callback';
@@ -147,6 +148,31 @@ describe('oauth for mcp clients', () => {
 		const again = await token(h, base);
 		expect(again.status).toBe(400);
 		expect((await again.json()).error_description).toContain('already used');
+	});
+
+	test('a code gives no token once the session that approved it has ended', async () => {
+		const h = await harness();
+		const admin = await adminSession(h);
+		const bob = makeUser(h, { username: 'bob', passwordHash: await hashPassword('bobs-password-1') });
+		const endings = [
+			(cookie: string) => h.call('POST', '/auth/logout', {}, { cookie }),
+			() => h.call('POST', `/users/${bob.id}/reset-password`, undefined, { cookie: admin })
+		];
+		for (const end of endings) {
+			const cookie = await signIn(h, 'bob', 'bobs-password-1');
+			const a = await authorize(h, cookie);
+			expect((await end(cookie)).status).toBe(200);
+			const res = await token(h, {
+				grant_type: 'authorization_code',
+				code: a.code,
+				redirect_uri: REDIRECT,
+				client_id: a.clientId,
+				code_verifier: a.verifier
+			});
+			expect(res.status).toBe(400);
+			expect((await res.json()).error).toBe('invalid_grant');
+		}
+		expect(h.db.select().from(apiToken).where(eq(apiToken.userId, bob.id)).all()).toHaveLength(0);
 	});
 
 	test('a refresh rotates the token: the old access and refresh tokens stop working', async () => {

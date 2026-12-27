@@ -6,7 +6,7 @@
  * Nothing new is stored for clients or codes:
  * - A client id is a signed payload that holds the client's name and redirect URIs.
  * - A code is a signed payload that lives 60 seconds. A process-local set makes it single use;
- *   OPAL runs as one process.
+ *   OPAL runs as one process. It names the session that approved it and dies with that session.
  * - A grant is one `api_token` row. A refresh rotates the row's token hash, so the list of API
  *   tokens shows one row per connected client and revoking it ends the grant.
  * - A refresh token is a signed payload bound to the row and to its current hash. A rotation or a
@@ -14,10 +14,10 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { API_TOKEN_PREFIX, addMs, hashToken, newToken } from '../../auth/tokens.ts';
+import { API_TOKEN_PREFIX, addMs, expired, hashToken, newToken } from '../../auth/tokens.ts';
 import { signPayload, verifyPayload } from '../../auth/signing.ts';
 import type { Ctx } from '../../context.ts';
-import { apiToken, user } from '../../db/schema/index.ts';
+import { apiToken, session, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 
 export const ACCESS_TOKEN_LIFETIME_MS = 24 * 3600 * 1000;
@@ -124,10 +124,10 @@ export function requestProblem(r: AuthorizeRequest): string | null {
 
 const digest = (s: string) => createHash('sha256').update(s).digest('base64url');
 
-/** The user approved: a single-use code bound to the client, the redirect URI and the PKCE challenge. */
-export function issueCode(userId: number, r: AuthorizeRequest): string {
+/** The user approved: a single-use code bound to their session, the client, the redirect URI and the PKCE challenge. */
+export function issueCode(by: { userId: number; sessionId: number }, r: AuthorizeRequest): string {
 	const code = signPayload(
-		{ kind: 'oauth-code', uid: userId, cid: digest(r.clientId), ru: r.redirectUri, cc: r.codeChallenge, jti: randomUUID() },
+		{ kind: 'oauth-code', uid: by.userId, sid: by.sessionId, cid: digest(r.clientId), ru: r.redirectUri, cc: r.codeChallenge, jti: randomUUID() },
 		CODE_LIFETIME_MS
 	);
 	const u = new URL(r.redirectUri);
@@ -185,6 +185,11 @@ export function exchangeCode(ctx: Ctx, f: Record<string, string | undefined>): T
 	}
 	if (!spendCode(String(p.jti))) throw new OAuthError('invalid_grant', 'The code was already used.');
 	const u = activeUser(ctx, Number(p.uid));
+	// A reset or a password change ends the session. An approval it gave must not outlive it as a token.
+	const by = ctx.db.select().from(session).where(eq(session.id, Number(p.sid))).get();
+	if (!by || by.userId !== u.id || by.revokedAt || expired(by.expiresAt)) {
+		throw new OAuthError('invalid_grant', 'The session that approved this client has ended. Approve it again.');
+	}
 	const raw = newToken(API_TOKEN_PREFIX);
 	const row = insert(ctx, apiToken, {
 		userId: u.id,
