@@ -118,9 +118,9 @@ resolve_latest_tag() {
         RESOLVED="$(curl -sSLI -o /dev/null -w '%{url_effective}' "${RELEASES_URL}/latest")" \
             || err "Failed to resolve latest release URL"
     else
-        # wget prints the final URL to stderr with -S; capture and parse.
+        # wget prints the headers to stderr with -S, indented by two spaces; capture and parse.
         RESOLVED="$(wget -q -S --spider --max-redirect=5 -O - "${RELEASES_URL}/latest" 2>&1 \
-            | awk '/^Location: /{loc=$2} END{print loc}')"
+            | awk 'tolower($1) == "location:" {sub(/\r$/, "", $2); loc=$2} END{print loc}')"
     fi
 
     case "$RESOLVED" in
