@@ -372,7 +372,8 @@ export function moveStep(
 		for (const d of edges) remove(ctx, stepDependency, d.id);
 		if (step.strictSequence) update(ctx, procedureStep, step.id, { strictSequence: false });
 	}
-	const contingency = input.isContingency ?? step.isContingency;
+	// A sub-step stores no flag of its own: it shows the flag of its OP.
+	const contingency = input.isContingency ?? (rows.find((r) => r.id === step.parentStepId) ?? step).isContingency;
 	applyPlacements(ctx, place(asNodes(rows), step.id, input.parentId, input.index, contingency));
 	return presentStep(ctx, input.id, step.id);
 }

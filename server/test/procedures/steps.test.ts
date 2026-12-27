@@ -176,6 +176,19 @@ describe('step tree', () => {
 		expect((await s.numbers(s.pid)).slice(0, 4)).toEqual([['1', 'OP one'], ['1.1', 'b'], ['2', 'a'], ['3', 'OP two']]);
 	});
 
+	test('a promoted sub-step stays in the group of its OP unless the caller names a group', async () => {
+		const s = await setup();
+		const p = await s.proc('Abort');
+		await s.step(p.id, 'Normal');
+		const op = await s.step(p.id, 'Abort', { isContingency: true });
+		const vent = await s.step(p.id, 'Vent', { parentId: op.id });
+		const safe = await s.step(p.id, 'Safe', { parentId: op.id });
+		const kept = await s.ok('POST', `/procedures/${p.id}/steps/${vent.id}/move`, { parentId: null, index: 9 });
+		expect(kept).toMatchObject({ number: 'C902', isContingency: true });
+		const named = await s.ok('POST', `/procedures/${p.id}/steps/${safe.id}/move`, { parentId: null, index: 9, isContingency: false });
+		expect(named).toMatchObject({ number: '2', isContingency: false });
+	});
+
 	test('toggling contingency moves an OP to the C group and renumbers', async () => {
 		const s = await fx();
 		const { op1 } = await s.tree(s.pid);
