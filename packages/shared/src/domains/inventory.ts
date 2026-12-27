@@ -672,7 +672,7 @@ export const inventory = {
 		method: 'POST',
 		path: '/inventory/:id/adjust',
 		summary:
-			'Add or remove stock with a reason. `found` must add. `damage` and `scrap` must remove. Scrap needs a note that says why. The balance cannot go below zero.',
+			'Add or remove stock with a reason. `found` must add. `damage` and `scrap` must remove. Scrap needs a note that says why. The balance cannot go below zero. An empty record is refused.',
 		input: z.object({
 			id: zId,
 			adjustment: zQty,
@@ -687,7 +687,7 @@ export const inventory = {
 		name: 'inventory.count',
 		method: 'POST',
 		path: '/inventory/:id/count',
-		summary: 'Record a physical count. The difference to the balance becomes a count move.',
+		summary: 'Record a physical count. The difference to the balance becomes a count move. An empty record is refused.',
 		input: z.object({ id: zId, countedQuantity: zQty, notes: z.string().max(MAX_TEXT).nullable().optional() }),
 		output: zStockRecord,
 		access: 'signed-in',

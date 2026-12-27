@@ -29,6 +29,17 @@ import {
 
 // ---- adjust and count ----
 
+/**
+ * An empty record takes no adjustment and no count. Its stock went somewhere the ledger names, such
+ * as into an assembly, or it holds the number of an output that finalize will book. Adding stock by
+ * hand would make a second copy.
+ */
+function requireOnHand(ctx: Ctx, rec: StockRow): void {
+	if (balanceOf(ctx, rec.id) === 0) {
+		throw conflict('empty_record', `${rec.opalNumber} has nothing on hand: it takes no adjustment and no count`);
+	}
+}
+
 export function adjustStock(
 	ctx: Ctx,
 	input: { stockId: number; adjustment: Qty; reason: AdjustReason; notes?: string | null }
@@ -44,6 +55,7 @@ export function adjustStock(
 	}
 	// A scrap destroys stock: the why goes on the ledger.
 	if (reason === 'scrap' && !input.notes?.trim()) throw invalid('notes', 'Give a reason for the scrap');
+	requireOnHand(ctx, rec);
 	writeMove(ctx, {
 		stockId: rec.id,
 		kind: reason === 'cycle_count' ? 'count' : 'adjust',
@@ -67,6 +79,7 @@ export function countStock(
 	if (p.trackingType === 'serialized' && input.counted !== 0 && input.counted !== QTY_SCALE) {
 		throw invalid('countedQuantity', 'A serialized unit counts 0 or 1');
 	}
+	requireOnHand(ctx, rec);
 	writeMove(ctx, {
 		stockId: rec.id,
 		kind: 'count',

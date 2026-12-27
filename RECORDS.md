@@ -169,6 +169,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 - The ledger is append-only. Corrections show in the ledger with old and new values.
 - A serialized unit is on hand or not. No move leaves a fraction of one.
+- An empty record takes no adjustment and no count. An installed unit comes back by a removal, and a build's output arrives by FINALIZE. Stock that turns up later is received as a new record.
 - A pending test is a blank: fill it in or delete it. A result given stays. A person strikes it with a reason, it stays listed with who, when and why, it leaves the test status, and the retest is a new line.
 - A move keeps the lot of a record that has one. A record with no lot can take one on a move, which fills in a blank. Any other lot change is a CORRECT.
 - One serial names one unit of its part. A receipt, an output or a CORRECT refuses the serial of a unit that is on hand, installed in a unit we still have, or reserved for a work order that is not void or closed short. A unit that left stock, alone or inside its assembly, can be received again under its serial.

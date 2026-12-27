@@ -4,6 +4,7 @@ import { stockMove } from '../../src/db/schema/index.ts';
 import {
 	balanceOf,
 	balancesForPart,
+	consumeStock,
 	onHandForPart,
 	receiveStock
 } from '../../src/services/inventory/index.ts';
@@ -112,6 +113,27 @@ describe('count', () => {
 		const unit = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
 		expect((await s.call('POST', `/inventory/${bulk.id}/count`, { countedQuantity: '-1' })).status).toBe(422);
 		expect((await s.call('POST', `/inventory/${unit.id}/count`, { countedQuantity: '2' })).status).toBe(422);
+	});
+});
+
+describe('an empty record', () => {
+	test('a unit installed in an assembly is not adjusted or counted back onto the shelf', async () => {
+		const s = await setup();
+		const unit = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		const asm = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		consumeStock(s.ctx, { stockId: unit.id, quantity: parseQty('1'), intoStockId: asm.id });
+		const found = await s.call('POST', `/inventory/${unit.id}/adjust`, { adjustment: '1', reason: 'found' });
+		expect(found.status).toBe(409);
+		expect(found.body.error).toBe('empty_record');
+		expect((await s.call('POST', `/inventory/${unit.id}/count`, { countedQuantity: '1' })).status).toBe(409);
+		expect(balanceOf(s.ctx, unit.id)).toBe(parseQty('0'));
+	});
+
+	test('the last of a record can be counted away, and then nothing is added by hand', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db).id, '3');
+		expect((await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '0' })).body.balance).toBe('0');
+		expect((await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '3' })).status).toBe(409);
 	});
 });
 

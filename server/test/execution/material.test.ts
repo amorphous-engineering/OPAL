@@ -176,6 +176,23 @@ describe('production and finalize', () => {
 	});
 });
 
+describe('a reserved output', () => {
+	test('is not counted into stock by hand, so finalize books the planned quantity once', async () => {
+		const t = await setup();
+		const asm = await t.bulk('Assembly');
+		const p = await t.proc('Build it', { procedureType: 'build' });
+		await t.step(p.id, 'Assemble');
+		await t.ok('POST', `/procedures/${p.id}/outputs`, { partId: asm.id, quantity: '5' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		await t.complete(e.id, '1');
+		const { stockId } = (await t.ok('GET', `/executions/${e.id}/productions`))[0];
+		expect((await t.call('POST', `/inventory/${stockId}/count`, { countedQuantity: '5' })).status).toBe(409);
+		await t.ok('POST', `/executions/${e.id}/finalize`, { location: 'Dock' });
+		expect((await t.ok('GET', `/inventory/${stockId}`)).balance).toBe('5');
+	});
+});
+
 describe('material on closed work orders', () => {
 	test('a completed or void work order refuses consumption and production with 409', async () => {
 		const t = await setup();
