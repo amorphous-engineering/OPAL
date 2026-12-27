@@ -30,7 +30,7 @@ import { insert, remove, update } from '../../write.ts';
 import { nextDesignator } from '../designators.ts';
 import { detachAll } from '../platform/attachments.ts';
 import { type ProcedureRow, draftRow, presentDraft, procedureRow, stepRows } from './draft.ts';
-import { buildSnapshot, snapshotsEquivalent } from './snapshot.ts';
+import { buildSnapshot, freezeInlineLinks, snapshotsEquivalent } from './snapshot.ts';
 import { checkWorkcenter, copyAttachment, copyStepContent, invalid, normalizeCallouts, removeStepDeep } from './steps.ts';
 import { writeSignoffs } from './signoffs.ts';
 import { canonicalRoleName, checkRoleScope } from '../org/roles.ts';
@@ -301,7 +301,8 @@ export function clone(
 		templateNumber: nextDesignator(ctx, 'T'),
 		projectId: source.projectId,
 		name: input.newName ?? `Copy of ${source.name}`,
-		description: source.description,
+		// The files stay with the source, which can be deleted, so the text links the blobs.
+		description: freezeInlineLinks(ctx.db, source.description),
 		procedureType: source.procedureType,
 		status: 'draft',
 		currentVersionId: null
@@ -316,7 +317,7 @@ export function clone(
 			isContingency: s.isContingency,
 			position: s.position,
 			title: s.title,
-			instructions: s.instructions,
+			instructions: freezeInlineLinks(ctx.db, s.instructions),
 			dataSchema: s.dataSchema ? structuredClone(s.dataSchema) : null,
 			signoffs: s.signoffs ? structuredClone(s.signoffs) : null,
 			performer: s.performer,
