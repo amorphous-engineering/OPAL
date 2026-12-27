@@ -137,6 +137,8 @@ export class AuthorStore implements DocController {
 	private pending = new Map<number, StepEdit>();
 	private inflight = new Map<number, StepEdit>();
 	private jobs = new Map<string, Job>();
+	/** Entries on screen that cannot be sent (a blank title). Each counts as not saved. */
+	private held = new Map<string, { stepId: number; error: string }>();
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
 	private smallDoc = true;
@@ -227,6 +229,7 @@ export class AuthorStore implements DocController {
 	/** Apply the server's draft without disturbing fields the author has unsent edits in. */
 	private reconcile(draft: DraftStep[]) {
 		const dirty = (id: number, k: keyof StepEdit) =>
+			this.held.has(`${k}:${id}`) ||
 			(this.pending.get(id) && k in this.pending.get(id)!) ||
 			(this.inflight.get(id) && k in this.inflight.get(id)!);
 
@@ -236,6 +239,8 @@ export class AuthorStore implements DocController {
 				this.byId.delete(id);
 				this.opById.delete(id);
 				this.pending.delete(id);
+				for (const [key, h] of this.held) if (h.stepId === id) this.held.delete(key);
+				this.refreshSummary(id);
 			}
 		}
 		const numberOf = new Map(draft.map((d) => [d.id, d.number]));
@@ -457,6 +462,7 @@ export class AuthorStore implements DocController {
 			else if (j.state === 'saving') s.saving++;
 			else if (j.state === 'error') s.error++;
 		}
+		s.error += this.held.size;
 		this.summary = s;
 		if (stepId !== undefined) {
 			let state: SaveState = 'idle';
@@ -469,8 +475,21 @@ export class AuthorStore implements DocController {
 					error = j.error;
 				}
 			}
+			for (const h of this.held.values()) {
+				if (h.stepId !== stepId) continue;
+				state = 'error';
+				error = h.error;
+			}
 			this.stepSave[stepId] = { state, error };
 		}
+	}
+
+	/** Mark an entry on screen that cannot be sent, or clear the mark with null. */
+	private hold(key: string, stepId: number, error: string | null) {
+		if (error === null) {
+			if (!this.held.delete(key)) return;
+		} else this.held.set(key, { stepId, error });
+		this.refreshSummary(stepId);
 	}
 
 	/** (Re)schedule a save. `run` reads the latest pending data when it executes. */
@@ -520,15 +539,10 @@ export class AuthorStore implements DocController {
 				if (job.version !== started) job.state = 'dirty';
 			}
 			this.refreshSummary(job.stepId);
-			if (job.state === 'saved')
-				this.stepSave[job.stepId] = { state: this.summaryFor(job.stepId), error: null };
+			if (job.state === 'saved' && this.stepSave[job.stepId]?.state === 'idle')
+				this.stepSave[job.stepId] = { state: 'saved', error: null };
 		});
 		return job.chain;
-	}
-
-	private summaryFor(stepId: number): SaveState {
-		for (const j of this.jobs.values()) if (j.stepId === stepId) return j.state;
-		return 'saved';
 	}
 
 	/** Tell the host the draft changed (it refreshes "unpublished changes"), debounced. */
@@ -594,8 +608,9 @@ export class AuthorStore implements DocController {
 			// Local only: the API refuses an empty title. Say so where the author is looking.
 			st.title = apply.title ?? '';
 			delete apply.title;
-			this.stepSave[st.order] = { state: 'error', error: 'A title is required' };
-		}
+			this.dropPending(st.order, 'title');
+			this.hold(`title:${st.order}`, st.order, 'A title is required');
+		} else if ('title' in apply) this.hold(`title:${st.order}`, st.order, null);
 		// Typing inside a callout debounces; add, remove and kind changes save at once.
 		const sameShape =
 			'callouts' in apply &&
@@ -637,6 +652,17 @@ export class AuthorStore implements DocController {
 		);
 	};
 
+	/** Take a field out of the unsent edits. A save with nothing left to send ends at once. */
+	private dropPending(id: number, field: keyof StepEdit) {
+		const patch = this.pending.get(id);
+		if (!patch || !(field in patch)) return;
+		delete patch[field];
+		if (Object.keys(patch).length) return;
+		this.pending.delete(id);
+		const job = this.jobs.get(`step:${id}`);
+		if (job) void this.runJob(job);
+	}
+
 	private async saveStep(id: number) {
 		const patch = this.pending.get(id);
 		if (!patch) return;
@@ -654,8 +680,12 @@ export class AuthorStore implements DocController {
 			if ('is_contingency' in patch) await this.reload();
 		} catch (e) {
 			this.inflight.delete(id);
-			// Keep what was typed: back into pending, under anything newer.
-			this.pending.set(id, { ...patch, ...(this.pending.get(id) ?? {}) });
+			// Keep what was typed: back into pending, under anything newer. A title cleared since then
+			// is held as blank, and the older text must not go out in its place.
+			const back = { ...patch, ...(this.pending.get(id) ?? {}) };
+			if (this.held.has(`title:${id}`)) delete back.title;
+			if (!Object.keys(back).length) return;
+			this.pending.set(id, back);
 			throw e;
 		}
 	}
@@ -1055,10 +1085,10 @@ export class AuthorStore implements DocController {
 
 	private async poll() {
 		if (this.stopped || this.busy || this.stale) return;
-		if (this.jobs.size || this.pending.size || this.inflight.size) return;
+		if (this.jobs.size || this.pending.size || this.inflight.size || this.held.size) return;
 		try {
 			const server = await this.fetchDraft();
-			if (this.jobs.size || this.busy) return;
+			if (this.jobs.size || this.held.size || this.busy) return;
 			if (this.fingerprint(server) !== this.localFingerprint(server)) this.stale = server;
 		} catch {
 			/* transient: the next tick retries */
