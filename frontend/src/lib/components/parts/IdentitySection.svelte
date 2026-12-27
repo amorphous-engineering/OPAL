@@ -176,7 +176,8 @@
 			body.calibrationIntervalDays = null;
 		try {
 			// Metadata is checked whole, so it goes only when one of its fields changed.
-			if (metaDirty && metaChanges) body.metadata = buildMetadata(fields, metaChanges);
+			if (metaDirty && metaChanges)
+				body.metadata = buildMetadata(fields, metaChanges, part.metadata);
 		} catch (err) {
 			error = (err as Error).message;
 			return;

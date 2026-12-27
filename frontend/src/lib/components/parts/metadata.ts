@@ -29,10 +29,15 @@ export function metaValues(
 	};
 }
 
-/** The metadata object to send, or null for none. Throws with a message a person can act on. */
+/**
+ * The metadata object to send, or null for none. An empty checkbox is an answer, NO, where the
+ * field is required or the part already has a value in `stored`; anywhere else it is no answer.
+ * Throws with a message a person can act on.
+ */
 export function buildMetadata(
 	fields: CustomFieldDef[],
-	v: MetaValues
+	v: MetaValues,
+	stored: Record<string, unknown> | null = null
 ): Record<string, unknown> | null {
 	let meta: Record<string, unknown> = {};
 	if (v.extra.trim()) {
@@ -48,7 +53,8 @@ export function buildMetadata(
 	}
 	for (const f of fields) {
 		if (f.type === 'boolean') {
-			if (v.bool[f.key]) meta[f.key] = true;
+			const on = v.bool[f.key] ?? false;
+			if (on || f.required || typeof stored?.[f.key] === 'boolean') meta[f.key] = on;
 			continue;
 		}
 		const t = v.text[f.key];

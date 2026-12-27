@@ -142,7 +142,7 @@
 				reorderPoint: String(reorder).trim() === '' ? null : String(reorder).trim(),
 				isTooling: tooling,
 				calibrationIntervalDays: tooling && calibration.trim() ? Number(calibration) : null,
-				metadata: buildMetadata(schema0.customFields, metaVals)
+				metadata: buildMetadata(schema0.customFields, metaVals, s0?.metadata)
 			};
 			if (variantMode) {
 				const created = await opal.parts.variants.create({
