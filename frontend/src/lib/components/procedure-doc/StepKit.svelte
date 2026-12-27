@@ -4,11 +4,12 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { State } from '#lib/components/opal/index.js';
-	import { qtyLeft, qtyUnit } from '#lib/format.js';
+	import { qtyUnit } from '#lib/format.js';
 	import { useDoc, type StockRecord } from './controller.js';
 	import StockPicker, { type StockOption } from './StockPicker.svelte';
 	import KitEditor from './author/KitEditor.svelte';
-	import type { DocStep, DocStepKitItem } from './types.js';
+	import { stepKitLeft } from './kit.js';
+	import type { DocStep } from './types.js';
 
 	let { step }: { step: DocStep } = $props();
 	const ctl = useDoc();
@@ -18,19 +19,7 @@
 			!!ctl.actions.consume &&
 			(step.status === 'pending' || step.status === 'in_progress')
 	);
-	/**
-	 * What the step still needs of a line. A unit put back in stock is needed again. Tooling is used
-	 * once, whatever quantity was recorded.
-	 */
-	const left = (k: DocStepKitItem) => {
-		const used = step.consumptions.filter((c) => c.part_id === k.part_id);
-		if (k.usage_type === 'tooling') return used.length ? 0 : k.quantity_required;
-		return qtyLeft(
-			k.quantity_required,
-			used.filter((c) => !c.put_back).map((c) => c.quantity)
-		);
-	};
-	const open = $derived(workable ? step.step_kit.filter((k) => !k.struck_by && left(k) > 0) : []);
+	const open = $derived(workable ? step.step_kit.filter((k) => stepKitLeft(step, k) > 0) : []);
 	/** Lines a released redline replaced: struck, never drawn from. */
 	const struck = $derived(step.step_kit.filter((k) => k.struck_by));
 
@@ -52,11 +41,11 @@
 	$effect(() => {
 		if (!workable || !ctl.actions.loadStock) return;
 		for (const k of open) {
-			const need = left(k);
+			const need = stepKitLeft(step, k);
 			// A line starts over when its remainder changed, and keeps what was typed until then.
 			if (filled[k.part_id] === need) continue;
 			ctl.actions.loadStock(k.part_id).then((records) => {
-				if (left(k) !== need || filled[k.part_id] === need) return;
+				if (stepKitLeft(step, k) !== need || filled[k.part_id] === need) return;
 				filled[k.part_id] = need;
 				const usable = records.filter((r) => Number(r.quantity) > 0);
 				stock[k.part_id] = usable;

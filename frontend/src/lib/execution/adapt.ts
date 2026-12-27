@@ -292,6 +292,7 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 				uom: k.uom,
 				qty_required: num(k.qtyRequired),
 				qty_consumed: num(k.qtyConsumed),
+				qty_kit_left: num(k.qtyKitLeft),
 				added_by: k.addedBy
 			})),
 			struck: d.kit.struck.map((k) => ({

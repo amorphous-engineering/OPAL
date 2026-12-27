@@ -378,6 +378,7 @@ export function reconcile(db: Db, m: Model) {
 	const tools = m.snapshot.kit.filter((k) => k.usage === 'tooling' && !struck.has(`null:${k.partId}`));
 	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...[...struckRows, ...tools].map((x) => x.partId)])];
 	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
+	const left = kitLeft(m, struck, consumptionRows(db, m));
 	const kitItems = [...expected].map(([partId, req]) => {
 		const got = consumed.get(partId) ?? 0;
 		consumed.delete(partId);
@@ -389,6 +390,7 @@ export function reconcile(db: Db, m: Model) {
 			uom: p.unitOfMeasure,
 			qtyRequired: formatQty(req as Qty),
 			qtyConsumed: formatQty(got as Qty),
+			qtyKitLeft: formatQty(left.get(partId) ?? (0 as Qty)),
 			variance: formatQty((got - req) as Qty),
 			addedBy: addedBy.get(partId) ?? null
 		};
@@ -416,6 +418,29 @@ export function reconcile(db: Db, m: Model) {
 		return { partId: k.partId, partNumber: p.internalPn, partName: p.name, uom: p.unitOfMeasure, quantity: k.quantity };
 	});
 	return { kitItems, struck: struckOut, tooling, unplanned };
+}
+
+/**
+ * What the procedure kit itself still needs, per part: the share a work order may consume outside a
+ * step. A step's line is drawn at its step, so what a step drew fills that line first, and only what
+ * it drew beyond the line counts here.
+ */
+function kitLeft(m: Model, struck: Map<string, Row>, rows: DocConsumption[]): Map<number, Qty> {
+	const left = new Map<number, Qty>();
+	for (const k of m.snapshot.kit) if (!struck.has(`null:${k.partId}`)) left.set(k.partId, parseQty(k.quantity));
+	const drawn = new Map<string, { stepId: number | null; partId: number; qty: number }>();
+	for (const c of rows) {
+		const at = `${c.stepId}:${c.partId}`;
+		if (c.usage !== 'consume' || c.putBack || !left.has(c.partId) || struck.has(at)) continue;
+		const d = drawn.get(at) ?? { stepId: c.stepId, partId: c.partId, qty: 0 };
+		drawn.set(at, { ...d, qty: d.qty + parseQty(c.quantity) });
+	}
+	for (const d of drawn.values()) {
+		const line = d.stepId === null ? undefined : m.byId.get(d.stepId)?.kit.find((k) => k.partId === d.partId && k.usage === 'consume');
+		const beyond = Math.max(0, d.qty - (line ? parseQty(line.quantity) : 0));
+		left.set(d.partId, Math.max(0, left.get(d.partId)! - beyond) as Qty);
+	}
+	return left;
 }
 
 export function bom(ctx: Pick<Ctx, 'db'>, executionId: number) {

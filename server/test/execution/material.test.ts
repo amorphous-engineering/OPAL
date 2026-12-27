@@ -168,6 +168,36 @@ describe('kit and consumption', () => {
 		expect(await required(drawn.id)).toEqual(['8']);
 	});
 
+	test('the kit share of a part excludes what its steps draw, and a step fills its own line first', async () => {
+		const t = await setup();
+		const screw = await t.bulk('Screw');
+		const plate = await t.bulk('Plate');
+		const p = await t.proc('Shared');
+		const a = await t.step(p.id, 'Install');
+		await t.step(p.id, 'Check');
+		await t.ok('POST', `/procedures/${p.id}/kit`, { partId: screw.id, quantity: '4' });
+		await t.ok('POST', `/procedures/${p.id}/steps/${a.id}/kit`, { partId: screw.id, quantity: '2.5' });
+		await t.ok('POST', `/procedures/${p.id}/steps/${a.id}/kit`, { partId: plate.id, quantity: '1' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		const s = await t.stock(screw.id, '100');
+		const left = async (partId: number) => (await t.doc(e.id)).kit.items.find((k: any) => k.partId === partId).qtyKitLeft;
+		const at = async (n: string, quantity: string) =>
+			t.ok('POST', `/executions/${e.id}/steps/${await t.stepOf(e.id, n)}/consume`, { items: [{ stockId: s.id, quantity }] });
+		expect([await left(screw.id), await left(plate.id)]).toEqual(['4', '0']);
+		await at('1', '2');
+		expect(await left(screw.id)).toBe('4');
+		await t.ok('POST', `/executions/${e.id}/consume`, { items: [{ stockId: s.id, quantity: '1' }] });
+		expect(await left(screw.id)).toBe('3');
+		// 0.5 completes the step's line. The other 0.5, and all of a step with no line, come out of the kit.
+		await at('1', '1');
+		expect(await left(screw.id)).toBe('2.5');
+		await at('2', '1');
+		expect(await left(screw.id)).toBe('1.5');
+		await t.ok('POST', `/executions/${e.id}/consume`, { items: [{ stockId: s.id, quantity: '5' }] });
+		expect(await left(screw.id)).toBe('0');
+	});
+
 	test('the document hides material when there is none', async () => {
 		const t = await setup();
 		const e = await t.cut(await t.published(['A']));

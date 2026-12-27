@@ -77,6 +77,8 @@ export interface KitRow {
 	uom: string | null;
 	qty_required: number;
 	qty_consumed: number;
+	/** What the procedure kit itself still needs; the rest is drawn at its steps. */
+	qty_kit_left: number;
 	/** The released redline whose steps call for this part. */
 	added_by: string | null;
 }

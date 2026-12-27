@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Material in and out of the work order: kit against consumption, the consumption ledger
-	// with provenance, and the productions it yields. Every quantity carries its unit.
+	// with provenance, and the productions it yields. Every quantity carries its unit. CONSUME PARTS
+	// draws the procedure kit; a part planned at a step is listed here and drawn there.
 	import { untrack } from 'svelte';
 	import { opal } from '#lib/api.js';
 	import {
@@ -15,7 +16,11 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { qtyLeft, qtyUnit } from '#lib/format.js';
-	import { StockPicker, type DocConsumption } from '#lib/components/procedure-doc/index.js';
+	import {
+		StockPicker,
+		stepKitLeft,
+		type DocConsumption
+	} from '#lib/components/procedure-doc/index.js';
 	import type { ExecutionStore } from '#lib/execution/store.svelte.js';
 	import type { KitRow, ProductionRow } from '#lib/execution/types.js';
 
@@ -38,11 +43,22 @@
 		}[];
 	}
 	let avail = $state<Availability | null>(null);
-	/** What to draw per part. `need` is what was left to consume when the line was filled in. */
+	/** What to draw per part. `need` is what the procedure kit still needed when the line was filled in. */
 	let pick = $state<Record<number, { record: string; qty: string; need: number }>>({});
 	let busy = $state(false);
 
 	const remaining = (k: KitRow) => qtyLeft(k.qty_required, [k.qty_consumed]);
+	/** The OPs and steps where a part is still to be drawn. */
+	const drawnAt = (k: KitRow) =>
+		store.allOps
+			.filter((o) => !o.redline || o.redline.released_at)
+			.flatMap((o) => [o.step, ...o.steps])
+			.filter((s) =>
+				s.step_kit.some(
+					(x) => x.part_id === k.part_id && x.usage_type !== 'tooling' && stepKitLeft(s, x) > 0
+				)
+			)
+			.map((s) => `${s.is_op ? 'OP' : 'STEP'} ${s.number}`);
 
 	// Like a correction on paper: a line a redline replaced stays, struck, and what replaced it is
 	// written directly under it. The planned kit comes first; each redline's changes follow.
@@ -91,7 +107,7 @@
 			};
 			for (const k of doc.kit.items) {
 				const it = avail.items.find((x) => x.part_id === k.part_id);
-				const need = remaining(k);
+				const need = k.qty_kit_left;
 				const stock = it?.available_locations ?? [];
 				// A line starts over when its remainder changed or its source is used up. The others
 				// keep what was typed.
@@ -112,7 +128,9 @@
 		}
 	}
 	// Someone else can consume a line while this tab is open, so a new remainder fills it in again.
-	const left = $derived(JSON.stringify(doc.kit.items.map((k) => [k.part_id, remaining(k)])));
+	const left = $derived(
+		JSON.stringify(doc.kit.items.map((k) => [k.part_id, remaining(k), k.qty_kit_left]))
+	);
 	$effect(() => {
 		void left;
 		untrack(loadAvailability);
@@ -120,7 +138,7 @@
 
 	async function consumeKit() {
 		const items = doc.kit.items
-			.filter((k) => remaining(k) > 0)
+			.filter((k) => k.qty_kit_left > 0)
 			.map((k) => ({ k, p: pick[k.part_id] }))
 			.filter(({ p }) => p && Number(p.qty) > 0)
 			.map(({ p }) => ({ inventory_record_id: Number(p.record), quantity: Number(p.qty) }));
@@ -223,7 +241,7 @@
 	{#if doc.kit_relevant}
 		<Section title="Kit" count={doc.kit.items.length || undefined}>
 			{#snippet actions()}
-				{#if canConsume && doc.kit.items.some((k) => remaining(k) > 0)}
+				{#if canConsume && doc.kit.items.some((k) => k.qty_kit_left > 0)}
 					<Button size="sm" disabled={busy} onclick={consumeKit}>CONSUME PARTS</Button>
 				{/if}
 			{/snippet}
@@ -262,6 +280,7 @@
 								{:else}
 									{@const k = line.k}
 									{@const it = avail?.items.find((x) => x.part_id === k.part_id)}
+									{@const steps = canConsume && remaining(k) > k.qty_kit_left ? drawnAt(k) : []}
 									<tr class="border-b border-border align-top">
 										<td class={['py-1.5 pr-3 whitespace-nowrap', line.indent ? 'pl-7' : 'pl-3']}
 											><a class="font-mono text-info hover:underline" href={`/parts/${k.part_id}`}
@@ -287,7 +306,7 @@
 											>{qtyUnit(k.qty_consumed, k.uom)}</td
 										>
 										<td class="max-w-64 px-3 py-1.5">
-											{#if canConsume && remaining(k) > 0}
+											{#if canConsume && k.qty_kit_left > 0}
 												<StockPicker
 													records={avail
 														? (it?.available_locations ?? []).map((l) => ({
@@ -303,10 +322,15 @@
 													label={`Source for ${k.part_name}`}
 													onpick={(record) => (pick[k.part_id] = { ...pick[k.part_id], record })}
 												/>
-											{:else}<span class="text-quiet">—</span>{/if}
+											{:else if !steps.length}<span class="text-quiet">—</span>{/if}
+											{#if steps.length}
+												<span class="font-mono text-xs text-muted-foreground"
+													>{steps.join(', ')}</span
+												>
+											{/if}
 										</td>
 										<td class="px-3 py-1.5">
-											{#if canConsume && remaining(k) > 0}
+											{#if canConsume && k.qty_kit_left > 0}
 												<span class="flex items-center gap-1.5 whitespace-nowrap">
 													<Input
 														type="number"

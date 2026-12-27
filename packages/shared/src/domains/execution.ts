@@ -564,6 +564,8 @@ export const zKitRow = z.object({
 	uom: z.string(),
 	qtyRequired: zQty,
 	qtyConsumed: zQty,
+	/** What the procedure kit itself still needs. The rest of the part is drawn at the steps that list it. */
+	qtyKitLeft: zQty,
 	variance: zQty,
 	/** The released redline whose steps call for this part, by number. Null: the procedure's own kit. */
 	addedBy: z.string().nullable()
