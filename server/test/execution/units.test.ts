@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { now } from '@opal/shared';
 import { eq } from 'drizzle-orm';
 import { executionUnit, stockMove } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
@@ -352,6 +353,39 @@ describe('work on a unit that already exists', () => {
 		expect(await second.consumed()).toEqual(['0']);
 		await second.install();
 		expect(await second.consumed()).toEqual(['1']);
+	});
+
+	test('no unit is named and nothing comes out of one at a draft redline', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const spare = await t.stock(r.part.id, '1', 'SHELF', { serialNumber: '002' });
+		const g = await t.part('GSE box');
+		const bay = await unit(t, 'Avionics bay', 'B1');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id));
+		const named = (await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id })).json;
+		await t.ok('POST', `/executions/${e.id}/steps/${await t.stepOf(e.id, '1')}/consume`, { items: [{ stockId: bay.stock.id, quantity: '1', into: 'rocket' }] });
+		const nc = (await t.nc(e.id, '2')).json;
+		const red = await t.ok('POST', `/executions/${e.id}/redlines`, { issueId: nc.id, title: 'Swap', steps: [{ title: 'Pull bay' }] });
+		const removal = () =>
+			t.call('POST', `/executions/${e.id}/steps/${red.steps[0].id}/removals`, { unitId: named.id, stockId: bay.stock.id, quantity: '1' });
+		expect((await removal()).json.message).toContain('2R1.1 is part of a draft redline');
+		expect((await bind(t, e.id, '2R1', { stockId: spare.id })).json.message).toContain('2R1 is part of a draft redline');
+		await t.disposition(nc.id);
+		expect((await removal()).status).toBe(200);
+		expect((await bind(t, e.id, '2R1', { stockId: spare.id })).status).toBe(200);
+	});
+
+	test('a draft redline that already holds a unit is kept', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const e = await t.cut(await t.published(['A']));
+		const nc = (await t.nc(e.id, '1')).json;
+		const red = await t.ok('POST', `/executions/${e.id}/redlines`, { issueId: nc.id, title: 'Swap', steps: [{ title: 'Pull bay' }] });
+		// As a database from before drafts refused units can hold it.
+		t.db.insert(executionUnit).values({ executionId: e.id, stepExecutionId: red.id, stockId: r.stock.id, createdAt: now() }).run();
+		const refused = await t.call('DELETE', `/executions/${e.id}/redlines/${red.id}`);
+		expect(refused.status).toBe(409);
+		expect(refused.json.message).toContain('work is recorded on it');
 	});
 
 	test('lot and bulk parts are scrapped on removal, never put back', async () => {

@@ -24,9 +24,11 @@ import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
 	adhocStep,
+	componentRemoval,
 	dataPoint,
 	execution,
 	executionParticipant,
+	executionUnit,
 	issue,
 	part,
 	signoff,
@@ -186,8 +188,8 @@ export function createRedline(
 }
 
 /**
- * Refuse to remove step rows that something refers to. Notes, labor, signatures, data and claims hang
- * off a step that is still `pending`, and an issue may be anchored there. The foreign keys would erase
+ * Refuse to remove step rows that something refers to. Notes, labor, signatures, data, units and claims
+ * hang off a step that is still `pending`, and an issue may be anchored there. The foreign keys would erase
  * the first and clear the second with no audit row, and a cleared anchor moves the hold of its issue.
  * Rule 7: a record that holds work is kept.
  */
@@ -206,7 +208,9 @@ function refuseRecorded(db: Db, verb: 'edit' | 'delete', rows: Row[]) {
 		db.select({ id: signoff.id }).from(signoff).where(inArray(signoff.stepExecutionId, ids)).get() ||
 		db.select({ id: dataPoint.id }).from(dataPoint).where(inArray(dataPoint.stepExecutionId, ids)).get() ||
 		db.select({ id: executionParticipant.id }).from(executionParticipant).where(inArray(executionParticipant.focusStepId, ids)).get() ||
-		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, ids)).get();
+		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, ids)).get() ||
+		db.select({ id: executionUnit.id }).from(executionUnit).where(inArray(executionUnit.stepExecutionId, ids)).get() ||
+		db.select({ id: componentRemoval.id }).from(componentRemoval).where(inArray(componentRemoval.stepExecutionId, ids)).get();
 	if (worked) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: work is recorded on it`);
 }
 
