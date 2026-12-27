@@ -127,6 +127,12 @@ describe('data points', () => {
 		expect((await api('GET', `/datasets/${ds.id}`)).json.pointCount).toBe(3);
 	});
 
+	test('a point time outside the years 0000 to 9999 is refused, so the list always opens', async () => {
+		const { api, ds, pts } = await make();
+		expect((await pts({ values: { value: 1 }, recordedAt: '9999-12-31T23:00:00-05:00' })).status).toBe(422);
+		expect((await api('GET', `/datasets/${ds.id}/points`)).status).toBe(200);
+	});
+
 	test('striking a point needs a reason and removes nothing', async () => {
 		const { api, db, ds, pts } = await make();
 		const p = await pts({ values: { value: 1 } });
@@ -247,6 +253,21 @@ describe('csv', () => {
 		expect((await api('GET', `/datasets/${ds.id}`)).json.pointCount).toBe(0);
 		const unknown = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'zzz\n1\n' });
 		expect(unknown.status).toBe(422);
+	});
+
+	test('import takes only an ISO 8601 time as recorded_at, and names the row of any other', async () => {
+		const { api, ds } = await make([num({ name: 'p' })]);
+		const run = (t: string) => api('POST', `/datasets/${ds.id}/points/import`, { csv: `recorded_at,p\n2026-01-01,1\n${t},2\n` });
+		// A spreadsheet serial, elapsed seconds, a mistyped year, days that do not exist, a year past 9999.
+		for (const t of ['45000.5', '1', '20226-03-04', '2026-02-30', '2026-13-01', '03/04/2026', '9999-12-31T23:00:00-05:00']) {
+			const r = await run(t);
+			expect([t, r.status, Object.keys(r.json.fields ?? {})]).toEqual([t, 422, ['row 3']]);
+		}
+		expect((await api('GET', `/datasets/${ds.id}/points`)).json.items).toEqual([]);
+		for (const t of ['2026-01-02', '2026-01-02 10:30', '2026-01-02T10:30:00.5Z', '2026-01-02T10:30:00+02:00']) {
+			expect([t, (await run(t)).status]).toEqual([t, 200]);
+		}
+		expect((await api('GET', `/datasets/${ds.id}/points`)).json.items).toHaveLength(8);
 	});
 
 	test('import refuses a header that repeats a column', async () => {

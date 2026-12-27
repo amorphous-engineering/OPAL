@@ -13,9 +13,11 @@ import {
 	type PointValues,
 	type SchemaField,
 	unitSymbol,
-	zPointValue
+	zPointValue,
+	zTimestamp
 } from '@opal/shared';
 import { and, asc, count, desc, eq, gte, isNull, like, lte } from 'drizzle-orm';
+import { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { dataPoint, dataset, user } from '../../db/schema/index.ts';
@@ -84,7 +86,15 @@ function openRow(ctx: Ctx, id: number): DatasetRow {
 	return r;
 }
 
-const iso = (v: string) => new Date(v).toISOString();
+/** The stored form of a time. An offset can carry one past the four-digit years a timestamp holds. */
+function iso(v: string): string {
+	const at = new Date(v).toISOString();
+	if (!zTimestamp.safeParse(at).success) {
+		const m = `The time '${v}' is outside the years 0000 to 9999`;
+		throw new OpalError(422, 'invalid_input', m, { recordedAt: m });
+	}
+	return at;
+}
 
 export function list(
 	ctx: Ctx,
@@ -312,6 +322,21 @@ export function exportCsv(ctx: Ctx, id: number): string {
 const TRUE = new Set(['true', 'yes', '1']);
 const FALSE = new Set(['false', 'no', '0']);
 
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * A `recorded_at` cell as an instant, or null. Date.parse alone takes almost any text: a spreadsheet
+ * serial is a year, elapsed seconds are months, and February 30 is in March.
+ */
+function importTime(raw: string): string | null {
+	const day = ISO_TIME.exec(raw)?.[1];
+	if (!day || !z.iso.date().safeParse(day).success) return null;
+	const ms = Date.parse(raw);
+	if (Number.isNaN(ms)) return null;
+	const at = new Date(ms).toISOString();
+	return zTimestamp.safeParse(at).success ? at : null;
+}
+
 function parseCell(f: SchemaField, raw: string): string | number | boolean {
 	const s = raw.trim();
 	if (f.type === 'number') return s !== '' && Number.isFinite(Number(s)) ? Number(s) : s;
@@ -389,9 +414,9 @@ export function importPoints(ctx: Ctx, id: number, text: string) {
 		let recordedAt = now();
 		const rawTime = timeCol >= 0 ? (r[timeCol] ?? '').trim() : '';
 		if (rawTime) {
-			const t = Date.parse(rawTime);
-			if (Number.isNaN(t)) problems[`row ${line}`] = `recorded_at '${rawTime}' is not an ISO 8601 time`;
-			else recordedAt = new Date(t).toISOString();
+			const t = importTime(rawTime);
+			if (t === null) problems[`row ${line}`] = `recorded_at '${rawTime}' is not an ISO 8601 time`;
+			else recordedAt = t;
 		}
 		const bad = pointProblems(ds.schema, values);
 		const first = Object.values(bad)[0];
