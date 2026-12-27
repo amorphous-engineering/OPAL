@@ -4,6 +4,7 @@ import { risk } from '../db/schema/index.ts';
 import { type Impl, implement } from '../registry.ts';
 import { issueHooks } from '../services/issues/hooks.ts';
 import { evidenceFrozen, registerOwnerGuard } from '../services/platform/attachments.ts';
+import { registerPartReference } from '../services/parts/references.ts';
 import { registerEntity, registerSearchable } from '../services/platform/index.ts';
 import * as dispositions from '../services/risks/dispositions.ts';
 import * as links from '../services/risks/links.ts';
@@ -42,6 +43,12 @@ registerSearchable({
 		href: `/risks/${r.id}`,
 		status: r.disposition
 	})
+});
+
+// The foreign key would clear the asset with the part, so the part stays while a risk names it.
+registerPartReference({
+	name: 'risks',
+	count: (ctx, partId) => ctx.db.select({ id: risk.id }).from(risk).where(eq(risk.assetPartId, partId)).all().length
 });
 
 // The issue page lists the risks an issue responds to or realizes.

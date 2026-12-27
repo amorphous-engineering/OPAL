@@ -45,6 +45,7 @@
 		step_kits: ['step kit', 'step kits'],
 		requirement_allocations: ['requirement', 'requirements'],
 		issues: ['issue', 'issues'],
+		risks: ['risk', 'risks'],
 		procedure_outputs: ['procedure output', 'procedure outputs'],
 		supplier_entries: ['supplier', 'suppliers'],
 		test_templates: ['test', 'tests'],
