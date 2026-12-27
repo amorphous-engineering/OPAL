@@ -44,6 +44,18 @@ describe('plugin proxy', () => {
 		expect(JSON.parse(seen.headers['x-opal-user'])).toEqual({ id: s.person.id, name: 'Ann', username: 'ann' });
 	});
 
+	test("a person's name reaches the plugin whatever script it is written in", async () => {
+		const s = await setup();
+		addPlugin(s.db, 'kaneo');
+		stubRuntime({ kaneo: upstream.port! });
+		for (const name of ['José', 'Łukasz', '山田', 'Ann 🔧']) {
+			s.db.update(user).set({ name }).where(eq(user.id, s.person.id)).run();
+			const res = await s.app.request('/plugins/kaneo/panel');
+			expect(res.status).toBe(201);
+			expect(JSON.parse((await res.json()).headers['x-opal-user']).name).toBe(name);
+		}
+	});
+
 	test("a plugin's scoped token cannot reach a plugin's routes; an unscoped token still can", async () => {
 		const s = await setup();
 		const other = addPlugin(s.db, 'other');

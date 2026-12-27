@@ -75,6 +75,10 @@ function forwardHeaders(c: Context): Headers {
 	return h;
 }
 
+/** JSON a header can carry: a header value is Latin-1, and a name is not. `JSON.parse` reads the escapes back. */
+const headerJson = (value: unknown) =>
+	JSON.stringify(value).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
 /** Path after `/<prefix>/<id>`, with the query dropped. Empty when there is none. */
 function restOf(c: Context, prefix: string, key: string): string {
 	return new URL(c.req.url).pathname.slice(`/${prefix}/${key}`.length);
@@ -94,7 +98,7 @@ export function mountPluginProxy(app: Hono, db: Db, resolveActor: ResolveActor):
 		if (port === null) return fail(c, 503, 'plugin_not_running', 'The plugin is not running');
 		const person = db.select().from(user).where(eq(user.id, userId)).get();
 		const headers = forwardHeaders(c);
-		headers.set('x-opal-user', JSON.stringify({ id: userId, name: person?.name ?? '', username: person?.username ?? '' }));
+		headers.set('x-opal-user', headerJson({ id: userId, name: person?.name ?? '', username: person?.username ?? '' }));
 		// A plugin page may stream, or work a while before it answers. Hooks stay under the idle timeout:
 		// they are anonymous, and a webhook sender gives up long before it.
 		keepConnectionOpen(c);
