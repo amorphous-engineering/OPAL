@@ -89,7 +89,9 @@ export function decimalOf(value: unknown): string | null {
 	if (typeof value === 'number') {
 		if (!Number.isFinite(value)) return null;
 		const s = String(value);
-		return /e/i.test(s) ? value.toFixed(12).replace(/\.?0+$/, '') : s;
+		if (!/e/i.test(s)) return s;
+		// toFixed keeps the exponent from 1e21 up, where every number is whole.
+		return Math.abs(value) >= 1e21 ? BigInt(value).toString() : value.toFixed(12).replace(/\.?0+$/, '');
 	}
 	if (typeof value === 'string' && parse(value)) return value.trim();
 	return null;

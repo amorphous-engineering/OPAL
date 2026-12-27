@@ -2,7 +2,7 @@
  * Step execution: sign (complete), skip, notes, and the completion rules that follow a
  * commitment. All gating is in gates.ts and holds.ts.
  */
-import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, forbidden, now } from '@opal/shared';
+import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, decimalOf, forbidden, now } from '@opal/shared';
 import { and, eq, ne } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
 import { execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
@@ -29,7 +29,9 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 	const values = data ?? {};
 	for (const f of row.dataSchema?.fields ?? []) {
 		const label = f.label ?? f.name;
-		const v = values[f.name];
+		const raw = values[f.name];
+		// Spaces are no answer.
+		const v = typeof raw === 'string' ? raw.trim() : raw;
 		if (f.required && (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0))) {
 			out[f.name] = `${label} is required`;
 			continue;
@@ -40,8 +42,10 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 			continue;
 		}
 		if (f.type === 'number' && v !== undefined && v !== null && v !== '') {
-			const n = typeof v === 'number' ? v : Number(v);
-			if (!Number.isFinite(n)) out[f.name] = `${label}: invalid number`;
+			// The same reading as the spec check, so a value that it cannot compare never passes as a number.
+			const d = decimalOf(v);
+			const n = Number(d);
+			if (d === null) out[f.name] = `${label}: invalid number`;
 			else if (f.spec) continue;
 			else if (f.min !== undefined && n < f.min) out[f.name] = `${label}: ${n} below minimum ${f.min}`;
 			else if (f.max !== undefined && n > f.max) out[f.name] = `${label}: ${n} above maximum ${f.max}`;

@@ -78,6 +78,7 @@ describe('specs', () => {
 		const tight: Spec = { kind: 'max', upper: '0.3' };
 		expect(specResult(tight, 0.1 + 0.2)).toBe('out_of_spec'); // 0.30000000000000004
 		expect(specResult(tight, '0.3')).toBe('in_spec');
+		expect(specResult(range, 1e21)).toBe('out_of_spec');
 		expect(specResult({ kind: 'min', lower: '0.00001' }, '0.000009')).toBe('out_of_spec');
 	});
 
