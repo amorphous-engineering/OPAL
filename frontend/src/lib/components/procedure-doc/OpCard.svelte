@@ -16,6 +16,8 @@
 	import StepBadges from './StepBadges.svelte';
 	import StepStamp from './StepStamp.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
+	import CaptureFields from './CaptureFields.svelte';
+	import CaptureReadout from './CaptureReadout.svelte';
 	import SignoffTable from './SignoffTable.svelte';
 	import AuthorChips from './author/AuthorChips.svelte';
 	import AuthorBody from './author/AuthorBody.svelte';
@@ -70,6 +72,12 @@
 	// OP-level sign-offs (an OP with sub-steps signs after its steps are done).
 	const opSignoffs = $derived(
 		!leaf && ctl.mode !== 'author' && (op.step.signoffs ?? []).length > 0
+	);
+	// A version published before the editor kept data fields off an OP with steps: slot 0 carries
+	// the values, so they are entered beside the sign-offs.
+	const opData = $derived(opSignoffs && (op.step.data_schema?.fields?.length ?? 0) > 0);
+	const opDataOpen = $derived(
+		ctl.mode === 'execute' && ctl.active && !terminal && !op.step.signoffs?.[0]?.signed_by
 	);
 	const footer = $derived(opSignoffs || draftKeys);
 
@@ -320,6 +328,11 @@
 			{@render addStep()}
 			{#if footer}
 				<div class="grid grid-cols-1 gap-2 border-t border-border bg-muted/30 px-3 py-3">
+					{#if opData}
+						{#if opDataOpen}<CaptureFields step={op.step} />{:else}<CaptureReadout
+								step={op.step}
+							/>{/if}
+					{/if}
 					{#if opSignoffs}<SignoffTable step={op.step} {op} />{/if}
 					{#if draftKeys && op.redline}
 						<div class="flex flex-wrap items-center gap-2">
