@@ -116,6 +116,12 @@
 		save({ [field]: value.trim() === '' ? null : value } as Patch);
 	}
 
+	async function setParent(select: HTMLSelectElement) {
+		await save({ parentId: select.value ? Number(select.value) : null });
+		// After a refusal the stored value is the same as before, so the select does not follow it.
+		select.value = String(req.parentId ?? '');
+	}
+
 	const nowIso = () => datetimeSec(new Date());
 	const who = () => session.user?.name ?? 'unknown user';
 
@@ -453,8 +459,7 @@
 						<NativeSelect
 							class="w-full"
 							value={String(req.parentId ?? '')}
-							onchange={(e) =>
-								save({ parentId: e.currentTarget.value ? Number(e.currentTarget.value) : null })}
+							onchange={(e) => setParent(e.currentTarget)}
 							aria-label="Parent"
 						>
 							<NativeSelectOption value="">None (root)</NativeSelectOption>
