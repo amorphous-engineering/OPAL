@@ -6,7 +6,7 @@ import {
 	conflict,
 	notFound
 } from '@opal/shared';
-import { and, asc, desc, eq, isNotNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, like, ne, or, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { part, purchase, purchaseLine, supplier, supplierPart } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
@@ -192,6 +192,16 @@ export function catalogForPart(ctx: DbCtx, partId: number): SupplierPartRow[] {
 		.map((r) => presentEntry(ctx, r.id));
 }
 
+/** A part has one preferred supplier: a new one takes the flag from the entry that had it. */
+function preferOnly(ctx: Ctx, partId: number, entryId: number): void {
+	const others = ctx.db
+		.select({ id: supplierPart.id })
+		.from(supplierPart)
+		.where(and(eq(supplierPart.partId, partId), eq(supplierPart.isPreferred, true), ne(supplierPart.id, entryId)))
+		.all();
+	for (const o of others) update(ctx, supplierPart, o.id, { isPreferred: false });
+}
+
 export function addCatalogEntry(
 	ctx: Ctx,
 	i: { id: number; partId: number; vendorPn: string; isPreferred: boolean; leadTimeDays?: number | null; notes?: string | null }
@@ -216,6 +226,7 @@ export function addCatalogEntry(
 		leadTimeDays: i.leadTimeDays ?? null,
 		notes: i.notes ?? null
 	});
+	if (i.isPreferred) preferOnly(ctx, i.partId, row.id);
 	return presentEntry(ctx, row.id);
 }
 
@@ -240,6 +251,7 @@ export function updateCatalogEntry(
 	if (i.leadTimeDays !== undefined) patch.leadTimeDays = i.leadTimeDays;
 	if (i.notes !== undefined) patch.notes = i.notes;
 	update(ctx, supplierPart, e.id, patch);
+	if (i.isPreferred) preferOnly(ctx, e.partId, e.id);
 	return presentEntry(ctx, e.id);
 }
 
