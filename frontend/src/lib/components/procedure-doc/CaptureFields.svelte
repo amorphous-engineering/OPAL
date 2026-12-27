@@ -85,7 +85,8 @@
 					><Button size="sm" variant="outline" onclick={addField}>+ FIELD</Button></span
 				>
 			</header>
-			{#each fields, i (i)}
+			<!-- By name: the editor of a field holds half-typed limits, which move with the field. -->
+			{#each fields as f, i (f.name)}
 				<div class="border-t border-dotted px-3 [header+&]:border-t-0">
 					<FieldEditor {step} index={i} />
 				</div>
