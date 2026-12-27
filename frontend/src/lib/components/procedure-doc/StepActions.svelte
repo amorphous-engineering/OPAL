@@ -18,7 +18,7 @@
 	const workable = $derived(step.status === 'pending' || step.status === 'in_progress');
 	const slot = $derived(step.signoffs?.[0]);
 	const held = $derived(step.complete_blockers.filter((b) => b.kind === 'nc' && b.issue_id));
-	// A short step completes from the tick on its row, so its opened body has no COMPLETE.
+	// A short step completes from the box on its row, so its opened body has no COMPLETE.
 	const completes = $derived(
 		workable && !!a.sign && !!slot && isRoutine(step, op) && !isShort(step, op)
 	);

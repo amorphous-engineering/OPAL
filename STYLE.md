@@ -92,6 +92,9 @@ action reads like the record numbers beside it.
 | Quiet bank | `KeyBank quiet` | Row tools. Flat and grey until the row is hovered or holds the focus |
 
 - An inert key is flat and readable, with no shadow and no half-faded blue.
+- The box on a short step's row is a blank to fill in: an empty outline key, 28px, or 44px under a finger.
+  It is never filled and never carries a check mark, not even on the current step. Inert, it keeps a
+  quiet outline, so it still reads as a box.
 - A red key appears only as the commit inside a confirmation.
 - `ActionLink` is being retired: the template editor no longer uses it, and the other pages follow.
 - Strikes (void, cancel, deactivate) go under MORE.
