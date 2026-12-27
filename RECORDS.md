@@ -56,6 +56,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 | Void | Why was this struck? | | Add comment | | |
 
 - Raising needs only a title. Everything else can be filled in later, and an issue raised from a step carries its run, step and person.
+- An issue on a work order is in the project of that work order. An issue in work keeps its project, except to take the project of the work order it is on or goes on. A work order changes its project only after its issues are off it. An issue raised at a step, or void, cannot leave, so its work order stays in its project.
 - A non-conformance takes a disposition whether or not it holds work, and so does any issue that holds work. Signing it starts the work, and the issue cannot close without it. A non-conformance that holds nothing holds nothing after its disposition either.
 - The type decides the flow, so it can change only until work starts or a disposition is signed.
 - The observation is pencil while Pending. Once the work starts it is frozen, and a signed disposition freezes the disposition too. A signed or done issue cannot be voided.

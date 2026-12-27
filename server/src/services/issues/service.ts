@@ -394,6 +394,21 @@ function checkExecution(ctx: Ctx, id: number | null | undefined) {
 }
 
 /**
+ * A work order and its issues are in one project, so a hold shows on the project it stops. The work
+ * order refuses to leave its issues behind, and this is the same rule from the issue.
+ */
+function checkProject(ctx: Ctx, field: string, projectId: number, executionId: number | null) {
+	if (executionId === null) return;
+	const wo = ctx.db
+		.select({ woNumber: execution.woNumber, projectId: execution.projectId })
+		.from(execution)
+		.where(eq(execution.id, executionId))
+		.get();
+	if (wo && wo.projectId !== projectId)
+		throw invalid(field, `${wo.woNumber} is in another project; its issues belong to the project of the work order`);
+}
+
+/**
  * Reconcile an issue's execution with its step anchors: derive the
  * execution from an anchor when unset, and reject an anchor from a different execution.
  * Without the execution area wired in, anchors are stored unchecked.
@@ -447,6 +462,7 @@ export function create(ctx: Ctx, input: z.output<typeof zIssueCreate>): Issue {
 		{ field: 'containmentStepId', stepId: input.containmentStepId },
 		{ field: 'raisedStepId', stepId: input.raisedStepId }
 	]);
+	checkProject(ctx, 'projectId', input.projectId, executionId);
 
 	let created!: IssueRow;
 	watchHold(
@@ -501,7 +517,11 @@ const OBSERVATION: readonly string[] = ['title', 'projectId', ...OBSERVED_TEXT];
 function assertPencil(r: IssueRow, patch: Partial<IssueRow>): void {
 	const changed = (Object.keys(patch) as (keyof IssueRow)[]).filter((k) => patch[k] !== r[k]);
 	const state = ticketState(r);
-	if (state === 'in_work' && changed.some((k) => OBSERVATION.includes(k)))
+	// On a work order the project is a fact of the work order, and checkProject has matched the two.
+	// Without this an issue taken off a work order that changed project could never go back to it.
+	const workOrder = patch.executionId === undefined ? r.executionId : patch.executionId;
+	const follows = (k: string) => k === 'projectId' && workOrder !== null;
+	if (state === 'in_work' && changed.some((k) => OBSERVATION.includes(k) && !follows(k)))
 		throw refuse(`${r.issueNumber} is under way; its observation can no longer change`);
 	if (state === 'in_review') {
 		// A blank corrective action is what the sign-off waits for, so it can still be filled in.
@@ -621,6 +641,10 @@ export function updateIssue(ctx: Ctx, input: z.output<typeof zIssueUpdate>): Iss
 		patch.executionId = input.executionId;
 	}
 
+	if (patch.projectId !== undefined || patch.executionId !== undefined) {
+		const next = { ...before, ...patch } as IssueRow;
+		checkProject(ctx, patch.projectId === undefined ? 'executionId' : 'projectId', next.projectId, next.executionId);
+	}
 	assertPencil(before, patch);
 
 	let closing = false;
@@ -810,7 +834,10 @@ export function setContainment(
 		if (input.containmentStepId !== null && issueHooks.resolveStep) {
 			const step = issueHooks.resolveStep(ctx, input.containmentStepId);
 			if (!step) throw notFound('Step');
-			if (r.executionId === null) patch.executionId = step.executionId;
+			if (r.executionId === null) {
+				checkProject(ctx, 'containmentStepId', r.projectId, step.executionId);
+				patch.executionId = step.executionId;
+			}
 			else if (step.executionId !== r.executionId)
 				throw refuse(
 					`Step ${input.containmentStepId} belongs to a different work order than this issue`

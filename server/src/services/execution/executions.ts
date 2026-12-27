@@ -434,8 +434,11 @@ export function updateExecution(
 	if (!isActive(cur)) throw conflict('execution_closed', `A work order that is ${cur.status.replace('_', ' ')} does not change`);
 	const patch: Partial<typeof execution.$inferInsert> = {};
 	if (input.projectId !== undefined && input.projectId !== cur.projectId) {
-		const linked = ctx.db.select({ id: issue.id }).from(issue).where(eq(issue.executionId, cur.id)).get();
-		if (linked) throw conflict('has_issues', 'Issues of this work order belong to its project; move them first');
+		const linked = ctx.db.select().from(issue).where(eq(issue.executionId, cur.id)).orderBy(asc(issue.id)).all();
+		// The step an issue was raised at is permanent, and a void issue takes no edits.
+		const fixed = linked.find((i) => i.raisedStepId !== null || i.status === 'void');
+		if (fixed) throw conflict('has_issues', `${fixed.issueNumber} cannot leave this work order, so the work order stays in its project`);
+		if (linked.length) throw conflict('has_issues', 'Issues of this work order belong to its project; take them off the work order first');
 		patch.projectId = requireActiveProject(ctx.db, input.projectId).id;
 	}
 	if (input.priority !== undefined) patch.priority = input.priority;

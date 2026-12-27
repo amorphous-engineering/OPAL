@@ -314,7 +314,7 @@ export const issues = {
 		method: 'PATCH',
 		path: '/issues/:id',
 		summary:
-			'Edit an issue. The observation (title, description, should be, is and the like) and the project change only while it is pending. A signed disposition cannot be edited. In review, only a blank corrective action can still be filled in: return the issue to work for the rest. Closing needs the issue.approve gate.',
+			'Edit an issue. The observation (title, description, should be, is and the like) and the project change only while it is pending. On a work order the project is that of the work order, so an issue in work can still take it, also in the edit that sets executionId. A signed disposition cannot be edited. In review, only a blank corrective action can still be filled in: return the issue to work for the rest. Closing needs the issue.approve gate.',
 		input: zIssueUpdate,
 		output: zIssue,
 		access: 'signed-in',
