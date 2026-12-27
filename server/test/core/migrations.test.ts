@@ -99,6 +99,17 @@ describe('applying migrations', () => {
 		expect((db.$client.query('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
 	});
 
+	// Drizzle writes `"__new_x"."column"` in the CHECKs of a table it rebuilds. The SQLite that macOS 27
+	// ships refuses to rename such a table, so a generated migration needs those prefixes taken out by hand.
+	test('no rebuilt table has a rule that names its temporary table', () => {
+		const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'));
+		const named = files.flatMap((f) => {
+			const lines = readFileSync(join(MIGRATIONS_DIR, f), 'utf8').split('\n');
+			return lines.flatMap((line, i) => (/["`]?__new_\w+["`]?\s*\./.test(line) ? [`${f}:${i + 1}`] : []));
+		});
+		expect(files.length).toBeGreaterThan(0);
+		expect(named).toEqual([]);
+	});
 });
 
 describe('the copy taken before an upgrade', () => {
