@@ -388,6 +388,24 @@ describe('work on a unit that already exists', () => {
 		expect(refused.json.message).toContain('work is recorded on it');
 	});
 
+	test('a consumption says when its unit was put back in stock, and installing it again counts', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const bay = await unit(t, 'Avionics bay', 'B1');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id));
+		const named = await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+		const s1 = await t.stepOf(e.id, '1');
+		const install = () => t.ok('POST', `/executions/${e.id}/steps/${s1}/consume`, { items: [{ stockId: bay.stock.id, quantity: '1', into: 'rocket' }] });
+		const putBack = async () => (await t.doc(e.id)).ops[0].step.consumptions.map((c: any) => c.putBack);
+		await install();
+		expect(await putBack()).toEqual([false]);
+		await t.ok('POST', `/executions/${e.id}/steps/${s1}/removals`, { unitId: named.json.id, stockId: bay.stock.id, quantity: '1', location: 'BENCH' });
+		expect(await putBack()).toEqual([true]);
+		await install();
+		expect(await putBack()).toEqual([true, false]);
+	});
+
 	test('lot and bulk parts are scrapped on removal, never put back', async () => {
 		const t = await setup();
 		const r = await unit(t, 'Rocket');

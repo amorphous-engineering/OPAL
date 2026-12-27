@@ -178,6 +178,8 @@ export interface DocConsumption {
 	usage_type: string;
 	step_execution_id: number | null;
 	step_number: string | null;
+	/** Taken out again and back in stock. */
+	put_back: boolean;
 }
 
 export interface DocStep {

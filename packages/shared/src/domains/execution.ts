@@ -305,7 +305,9 @@ export const zDocConsumption = z.object({
 	location: z.string(),
 	usage: z.enum(EXEC_USAGES),
 	stepId: z.number().int().nullable(),
-	stepNumber: z.string().nullable()
+	stepNumber: z.string().nullable(),
+	/** A later removal on this work order put the unit back in stock, so it is installed no more. */
+	putBack: z.boolean()
 });
 export type DocConsumption = z.infer<typeof zDocConsumption>;
 

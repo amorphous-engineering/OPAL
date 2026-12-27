@@ -58,7 +58,8 @@ const consumption = (c: ApiDocument['consumptions'][number]) => ({
 	location: c.location,
 	usage_type: c.usage,
 	step_execution_id: c.stepId,
-	step_number: c.stepNumber
+	step_number: c.stepNumber,
+	put_back: c.putBack
 });
 const attachment = (a: ApiDocument['attachments'][number]) => ({
 	id: a.id,

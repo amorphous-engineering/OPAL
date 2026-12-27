@@ -42,6 +42,11 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		)
 		.orderBy(stockMove.id)
 		.all();
+	const back = db
+		.select({ stockId: componentRemoval.stockId, moveId: componentRemoval.returnMoveId })
+		.from(componentRemoval)
+		.where(and(eq(componentRemoval.executionId, m.exec.id), isNotNull(componentRemoval.returnMoveId)))
+		.all();
 	return rows.map(({ mv, rec, p }) => ({
 		id: mv.id,
 		stockId: rec.id,
@@ -55,7 +60,9 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		location: rec.location,
 		usage: mv.reason === 'tooling' ? 'tooling' : 'consume',
 		stepId: mv.stepExecutionId,
-		stepNumber: mv.stepExecutionId === null ? null : (m.byId.get(mv.stepExecutionId)?.number ?? null)
+		stepNumber: mv.stepExecutionId === null ? null : (m.byId.get(mv.stepExecutionId)?.number ?? null),
+		// Moves are in order: a unit put back and installed again has a later consumption that stands.
+		putBack: back.some((b) => b.stockId === rec.id && b.moveId! > mv.id)
 	}));
 }
 

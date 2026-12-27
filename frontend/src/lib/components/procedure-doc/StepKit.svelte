@@ -18,13 +18,16 @@
 			!!ctl.actions.consume &&
 			(step.status === 'pending' || step.status === 'in_progress')
 	);
-	/** What the step still needs of a line. Tooling is used once, whatever quantity was recorded. */
+	/**
+	 * What the step still needs of a line. A unit put back in stock is needed again. Tooling is used
+	 * once, whatever quantity was recorded.
+	 */
 	const left = (k: DocStepKitItem) => {
 		const used = step.consumptions.filter((c) => c.part_id === k.part_id);
 		if (k.usage_type === 'tooling') return used.length ? 0 : k.quantity_required;
 		return qtyLeft(
 			k.quantity_required,
-			used.map((c) => c.quantity)
+			used.filter((c) => !c.put_back).map((c) => c.quantity)
 		);
 	};
 	const open = $derived(workable ? step.step_kit.filter((k) => !k.struck_by && left(k) > 0) : []);
