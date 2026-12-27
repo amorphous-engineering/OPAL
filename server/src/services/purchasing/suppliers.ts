@@ -6,11 +6,12 @@ import {
 	conflict,
 	notFound
 } from '@opal/shared';
-import { and, asc, desc, eq, isNotNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, ne, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { part, purchase, purchaseLine, supplier, supplierPart } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { invalid } from '../inventory/ledger.ts';
+import { textMatch } from '../platform/search.ts';
 import { showMoney } from './money.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
@@ -49,9 +50,8 @@ export function listSuppliers(
 	ctx: DbCtx,
 	i: { cursor?: string; limit: number; q?: string; active?: boolean; sort: 'name' | 'code'; dir: 'asc' | 'desc' }
 ) {
-	const term = i.q ? `%${i.q}%` : undefined;
 	const where = and(
-		term ? or(like(supplier.name, term), like(supplier.code, term), like(supplier.email, term)) : undefined,
+		textMatch(i.q, supplier.name, supplier.code, supplier.email),
 		i.active === undefined ? undefined : eq(supplier.isActive, i.active)
 	);
 	const total = ctx.db.select({ n: sql<number>`count(*)` }).from(supplier).where(where).get()?.n ?? 0;

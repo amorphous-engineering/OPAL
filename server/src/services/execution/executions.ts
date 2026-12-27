@@ -12,7 +12,7 @@ import {
 	now,
 	parseQty
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { personRefs } from '../org/people.ts';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -36,6 +36,7 @@ import { blockingSql } from '../issues/state.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 import { publish } from '../platform/index.ts';
+import { textMatch } from '../platform/search.ts';
 import { procedureRow } from '../procedures/draft.ts';
 import { outputRecords } from '../procedures/kit.ts';
 import { versionForExecution } from '../procedures/versions.ts';
@@ -204,19 +205,15 @@ export function listExecutions(
 	}
 ) {
 	const me = actorUserId(ctx.actor);
-	const term = input.q ? `%${input.q}%` : null;
 	const common = (): (SQL | undefined)[] => [
 		input.procedureId ? eq(execution.procedureId, input.procedureId) : undefined,
 		input.projectId ? eq(execution.projectId, input.projectId) : undefined,
-		term
+		input.q?.trim()
 			? or(
-					like(execution.woNumber, term),
+					textMatch(input.q, execution.woNumber),
 					inArray(
 						execution.procedureId,
-						ctx.db
-							.select({ id: procedure.id })
-							.from(procedure)
-							.where(or(like(procedure.name, term), like(procedure.templateNumber, term)))
+						ctx.db.select({ id: procedure.id }).from(procedure).where(textMatch(input.q, procedure.name, procedure.templateNumber))
 					)
 				)
 			: undefined,

@@ -21,7 +21,7 @@
  * fall back to LIKE.
  */
 import type { SearchHit } from '@opal/shared';
-import { getTableName, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import { getTableName, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -109,6 +109,19 @@ export function ensureFts(db: Db): void {
 
 // --------------------------------------------------------------------- query
 
+const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * The search condition of every list: one of the columns contains the text a person typed, with
+ * `%` and `_` as plain characters. Undefined for blank text, which leaves the list whole.
+ */
+export function textMatch(q: string | null | undefined, ...columns: (SQLiteColumn | SQL)[]): SQL | undefined {
+	const term = q?.trim();
+	if (!term) return undefined;
+	const pattern = `%${escapeLike(term)}%`;
+	return or(...columns.map((c) => sql`${c} LIKE ${pattern} ESCAPE '\\'`));
+}
+
 function matchIds(db: Db, s: Searchable, q: string, limit: number): number[] | null {
 	// A quoted phrase matches as a literal substring under the trigram tokenizer.
 	const phrase = `"${q.replaceAll('"', '""')}"`;
@@ -125,12 +138,8 @@ function matchIds(db: Db, s: Searchable, q: string, limit: number): number[] | n
 	}
 }
 
-const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
-
 function searchOne(db: Db, s: Searchable, q: string, limit: number): SearchHit[] {
 	const table = s.table;
-	const pattern = `%${escapeLike(q)}%`;
-	const likeAny = or(...s.columns.map((c) => sql`${c} LIKE ${pattern} ESCAPE '\\'`))!;
 	const ids = q.length >= 3 ? matchIds(db, s, q, limit) : null;
 	const scope = (extra: SQL | undefined) => {
 		const parts = [extra, s.where].filter((x): x is SQL => x !== undefined);
@@ -144,14 +153,14 @@ function searchOne(db: Db, s: Searchable, q: string, limit: number): SearchHit[]
 		const rank = new Map(ids.map((id, i) => [id, i]));
 		rows.sort((a, b) => rank.get(a.id as number)! - rank.get(b.id as number)!);
 	} else {
-		rows = db.select().from(table).where(scope(likeAny)).orderBy(sql`${table.id} DESC`).limit(limit).all() as Record<string, unknown>[];
+		rows = db.select().from(table).where(scope(textMatch(q, ...s.columns))).orderBy(sql`${table.id} DESC`).limit(limit).all() as Record<string, unknown>[];
 	}
 	if (s.identifier) {
 		const idCol = s.identifier;
 		const byNumber = db
 			.select()
 			.from(table)
-			.where(scope(like(idCol, pattern)))
+			.where(scope(textMatch(q, idCol)))
 			.orderBy(idCol)
 			.limit(limit)
 			.all() as Record<string, unknown>[];

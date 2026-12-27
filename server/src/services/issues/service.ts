@@ -19,7 +19,7 @@ import {
 	type zIssueCreate,
 	type zIssueUpdate
 } from '@opal/shared';
-import { type AnyColumn, and, asc, desc, eq, inArray, like, max, or, sql, type SQL } from 'drizzle-orm';
+import { type AnyColumn, and, asc, desc, eq, inArray, max, or, sql, type SQL } from 'drizzle-orm';
 import { personRefs } from '../org/people.ts';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
@@ -30,6 +30,7 @@ import { nextDesignator } from '../designators.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import { requireAddable, requireRemovable } from '../risks/line-rules.ts'; // added by risks
 import { holdsGate } from '../org/gates.ts';
+import { textMatch } from '../platform/search.ts';
 import { hasBlocker } from './holds.ts';
 import { excerpt, issueHooks, notify } from './hooks.ts';
 import {
@@ -305,9 +306,8 @@ export function list(
 		if (bad.length) throw invalid('state', `Invalid state: ${bad.sort().join(', ')}`);
 		states = wanted as TicketState[];
 	}
-	const like_ = input.q ? `%${input.q}%` : undefined;
 	const where = and(
-		like_ ? or(like(issue.title, like_), like(issue.issueNumber, like_)) : undefined,
+		textMatch(input.q, issue.title, issue.issueNumber),
 		input.projectId ? eq(issue.projectId, input.projectId) : undefined, // added by projects
 		input.assignedToId ? eq(issue.assignedToId, input.assignedToId) : undefined,
 		input.issueType ? eq(issue.issueType, input.issueType) : undefined,

@@ -16,13 +16,14 @@ import {
 	parseQty,
 	partFieldLock
 } from '@opal/shared';
-import { and, asc, desc, eq, inArray, like, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { bomLine, part, partRevision, user } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { getProjectConfig, getTier, levelDefaults, numbersFor } from '../org/project.ts';
+import { textMatch } from '../platform/search.ts';
 import { addLine, listLines, whereUsedLines } from './bom.ts';
 import { projectFieldDefs, validateMetadata } from './fields.ts';
 import {
@@ -114,7 +115,6 @@ interface ListInput {
 
 /** The cursor is the offset of the next page: any sort order paginates the same way. */
 export function list(ctx: Ctx, input: ListInput) {
-	const q = input.q?.trim();
 	const where = and(
 		input.state ? eq(part.state, input.state) : undefined,
 		input.category ? eq(part.category, input.category) : undefined,
@@ -129,14 +129,7 @@ export function list(ctx: Ctx, input: ListInput) {
 			: input.topLevel === false
 				? inArray(part.id, ctx.db.select({ id: bomLine.componentId }).from(bomLine))
 				: undefined,
-		q
-			? or(
-					like(part.name, `%${q}%`),
-					like(part.internalPn, `%${q}%`),
-					like(part.externalPn, `%${q}%`),
-					like(part.description, `%${q}%`)
-				)
-			: undefined
+		textMatch(input.q, part.name, part.internalPn, part.externalPn, part.description)
 	);
 	const offset = Math.max(0, Number(input.cursor) || 0);
 	const dir = input.dir === 'asc' ? asc : desc;

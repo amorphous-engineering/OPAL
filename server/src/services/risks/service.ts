@@ -15,7 +15,7 @@ import {
 	type zRiskCreate,
 	type zRiskUpdate
 } from '@opal/shared';
-import { type SQL, and, asc, count, desc, eq, gte, inArray, like, lte, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import {
@@ -29,6 +29,7 @@ import {
 } from '../../db/schema/index.ts';
 import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { nextDesignator } from '../designators.ts';
+import { textMatch } from '../platform/search.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import { ticketState } from '../issues/state.ts';
 import { requireIssueLines } from './line-rules.ts';
@@ -364,9 +365,8 @@ const scoreSql = sql`(${risk.probability} * ${risk.impact})`;
 const residualSql = sql`(CASE WHEN ${risk.residualProbability} IS NOT NULL AND ${risk.residualImpact} IS NOT NULL THEN ${risk.residualProbability} * ${risk.residualImpact} END)`;
 
 export function where(f: RiskFilters): SQL | undefined {
-	const q = f.q?.trim();
 	return and(
-		q ? or(like(risk.title, `%${q}%`), like(risk.riskNumber, `%${q}%`)) : undefined,
+		textMatch(f.q, risk.title, risk.riskNumber),
 		f.projectId !== undefined ? eq(risk.projectId, f.projectId) : undefined, // added by projects
 		f.disposition ? eq(risk.disposition, f.disposition) : undefined,
 		f.severity === 'low' ? lte(scoreSql, 5) : undefined,

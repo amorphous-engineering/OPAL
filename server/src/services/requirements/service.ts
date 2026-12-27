@@ -13,7 +13,7 @@ import {
 	type zRequirementLintInput,
 	type zRequirementUpdate
 } from '@opal/shared';
-import { and, asc, count, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import {
@@ -28,6 +28,7 @@ import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { evidenceFrozen, registerOwnerGuard } from '../platform/attachments.ts';
 import { nextDesignator } from '../designators.ts';
 import { getOrgSettings, numbersFor } from '../org/project.ts';
+import { textMatch } from '../platform/search.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import {
 	baselineRow,
@@ -114,7 +115,6 @@ export function list(
 		includeSuperseded?: boolean;
 	}
 ) {
-	const term = input.q ? `%${input.q}%` : undefined;
 	const where = and(
 		input.includeSuperseded || input.state === 'superseded'
 			? undefined
@@ -124,13 +124,7 @@ export function list(
 		input.category ? eq(requirement.category, input.category) : undefined,
 		input.level !== undefined ? eq(requirement.level, input.level) : undefined,
 		input.parentId ? eq(requirement.parentId, input.parentId) : undefined,
-		term
-			? or(
-					like(requirement.reqNumber, term),
-					like(requirement.title, term),
-					like(requirement.statement, term)
-				)
-			: undefined
+		textMatch(input.q, requirement.reqNumber, requirement.title, requirement.statement)
 	);
 	const total = ctx.db.select({ n: count() }).from(requirement).where(where).get()!.n;
 	// The cursor is the offset: the order is number then revision.

@@ -14,13 +14,14 @@ import {
 	now,
 	QTY_SCALE
 } from '@opal/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, like, lte, notInArray, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, inArray, isNotNull, like, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { auditLog, execution, executionOutput, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 import { getProjectConfig, getTier, levelDefaults, numbersFor } from '../org/project.ts';
 import { nextDesignator, nextSerial } from '../designators.ts';
 import { stillHeld } from './genealogy.ts';
+import { textMatch } from '../platform/search.ts';
 import {
 	type NewMove,
 	balanceSql,
@@ -192,23 +193,19 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 		f.partId ? eq(part.id, f.partId) : undefined,
 		f.location ? eq(stockRecord.location, f.location) : undefined,
 		f.lotNumber ? inArray(stockRecord.lotNumber, [f.lotNumber, numbersFor(ctx.db).canonical(f.lotNumber)]) : undefined,
-		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined
+		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined,
+		textMatch(
+			f.q,
+			stockRecord.opalNumber,
+			stockRecord.lotNumber,
+			stockRecord.serialNumber,
+			stockRecord.alias,
+			stockRecord.location,
+			part.name,
+			part.internalPn,
+			part.externalPn
+		)
 	];
-	if (f.q?.trim()) {
-		const term = `%${f.q.trim()}%`;
-		conds.push(
-			or(
-				like(stockRecord.opalNumber, term),
-				like(stockRecord.lotNumber, term),
-				like(stockRecord.serialNumber, term),
-				like(stockRecord.alias, term),
-				like(stockRecord.location, term),
-				like(part.name, term),
-				like(part.internalPn, term),
-				like(part.externalPn, term)
-			)
-		);
-	}
 	if (f.hasStock === true) conds.push(sql`${balanceSql} > 0`);
 	if (f.hasStock === false) conds.push(sql`${balanceSql} <= 0`);
 	if (f.lowStock) {

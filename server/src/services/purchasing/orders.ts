@@ -40,6 +40,7 @@ import { insert, remove, update } from '../../write.ts';
 import { receiveStock, receivingRulesFor, today } from '../inventory/index.ts';
 import { invalid } from '../inventory/ledger.ts';
 import { ensurePartsActive, ensurePartsOrderable } from '../parts/lifecycle.ts';
+import { textMatch } from '../platform/search.ts';
 import { lineTotal, parseMoney, showMoney } from './money.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
@@ -288,15 +289,14 @@ export function listPurchases(
 	}
 ) {
 	const supName = sql<string>`COALESCE(${supplier.name}, ${purchase.supplierName})`;
-	const term = i.q ? `%${i.q}%` : undefined;
 	const conds: (SQL | undefined)[] = [
 		i.status ? eq(purchase.status, i.status) : undefined,
 		i.open ? inArray(purchase.status, [...PURCHASE_OPEN_STATUSES]) : undefined,
 		i.awaiting ? inArray(purchase.status, ['ordered', 'partial']) : undefined,
 		i.overdue ? and(lt(purchase.targetDate, today()), notInArray(purchase.status, DONE as never[])) : undefined,
 		i.supplierId ? eq(purchase.supplierId, i.supplierId) : undefined,
-		i.supplier ? like(supName, `%${i.supplier}%`) : undefined,
-		term ? or(like(purchase.reference, term), like(supName, term), like(purchase.supplierReference, term)) : undefined,
+		textMatch(i.supplier, supName),
+		textMatch(i.q, purchase.reference, supName, purchase.supplierReference),
 		i.targetFrom ? sql`${purchase.targetDate} >= ${i.targetFrom}` : undefined,
 		i.targetTo ? sql`${purchase.targetDate} <= ${i.targetTo}` : undefined
 	];

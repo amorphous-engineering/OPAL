@@ -9,7 +9,7 @@ import {
 	parseQty,
 	type CalloutKind
 } from '@opal/shared';
-import { and, eq, inArray, like, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -32,6 +32,7 @@ import { buildSnapshot, snapshotsEquivalent } from './snapshot.ts';
 import { checkWorkcenter, copyAttachment, copyStepContent, invalid, normalizeCallouts, removeStepDeep } from './steps.ts';
 import { writeSignoffs } from './signoffs.ts';
 import { canonicalRoleName, checkRoleScope } from '../org/roles.ts';
+import { textMatch } from '../platform/search.ts';
 
 export type ProcedureOut = z.output<typeof zProcedure>;
 
@@ -146,8 +147,6 @@ export function list(
 		dir: 'asc' | 'desc';
 	}
 ) {
-	const term = input.q?.trim();
-	const like_ = term ? `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
 	const rows = ctx.db
 		.select()
 		.from(procedure)
@@ -156,13 +155,7 @@ export function list(
 				input.status ? eq(procedure.status, input.status) : undefined,
 				input.projectId ? eq(procedure.projectId, input.projectId) : undefined,
 				input.procedureType ? eq(procedure.procedureType, input.procedureType) : undefined,
-				like_
-					? or(
-							sql`${procedure.templateNumber} LIKE ${like_} ESCAPE '\\'`,
-							sql`${procedure.name} LIKE ${like_} ESCAPE '\\'`,
-							sql`${procedure.description} LIKE ${like_} ESCAPE '\\'`
-						)
-					: undefined
+				textMatch(input.q, procedure.templateNumber, procedure.name, procedure.description)
 			)
 		)
 		.all();

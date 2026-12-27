@@ -9,7 +9,7 @@ import {
 	type zUserCreate,
 	type zUserUpdate
 } from '@opal/shared';
-import { and, desc, eq, getTableName, isNull, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableName, isNull, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Actor, Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -17,6 +17,7 @@ import * as schema from '../../db/schema/index.ts';
 import { apiToken, auditLog, passkeyCredential, role, session, user, userRole, workcenter } from '../../db/schema/index.ts';
 import { hashPassword, humanUsernameBase, isPluginUsername, normalizeUsername, validatePasswordStrength } from '../../auth/tokens.ts';
 import { insert, remove, update } from '../../write.ts';
+import { textMatch } from '../platform/search.ts';
 import { removeAvatar, setAvatar, decodeBase64 } from './avatars.ts';
 import { orgUser, orgUsers, rolesByUser } from './people.ts';
 import { getProfile, profileState, upsertProfile } from './profiles.ts';
@@ -69,10 +70,9 @@ export function listUsers(
 	ctx: Ctx,
 	input: { cursor?: string; limit: number; search?: string; isActive?: boolean }
 ) {
-	const term = input.search?.trim() ? `%${input.search.trim()}%` : null;
 	const where = and(
 		input.isActive === undefined ? undefined : eq(user.isActive, input.isActive),
-		term ? or(like(user.name, term), like(user.username, term), like(user.email, term)) : undefined
+		textMatch(input.search, user.name, user.username, user.email)
 	);
 	const total = ctx.db.select({ n: sql<number>`count(*)` }).from(user).where(where).get()!.n;
 	const offset = Number(input.cursor ?? 0) || 0;

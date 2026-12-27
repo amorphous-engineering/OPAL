@@ -16,7 +16,7 @@ import {
 	zPointValue,
 	zTimestamp
 } from '@opal/shared';
-import { and, asc, count, desc, eq, gte, isNull, like, lte } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNull, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -24,6 +24,7 @@ import { dataPoint, dataset, user } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import { parseCsv } from '../parts/csv.ts';
+import { textMatch } from '../platform/search.ts';
 import { stepExists, stepSources, type StepSource } from '../execution/sources.ts'; // added by execution
 import { checkPoint, checkSchema, outOfSpecFields, pointProblems } from './validate.ts';
 
@@ -100,9 +101,8 @@ export function list(
 	ctx: Ctx,
 	i: { cursor?: string; limit: number; q?: string; projectId?: number; procedureId?: number; state?: DatasetState }
 ) {
-	const q = i.q?.trim();
 	const where = and(
-		q ? like(dataset.name, `%${q}%`) : undefined,
+		textMatch(i.q, dataset.name),
 		i.projectId !== undefined ? eq(dataset.projectId, i.projectId) : undefined, // added by projects
 		i.procedureId !== undefined ? eq(dataset.procedureId, i.procedureId) : undefined,
 		i.state ? eq(dataset.state, i.state) : undefined
