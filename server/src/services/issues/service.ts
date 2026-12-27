@@ -394,7 +394,7 @@ function checkExecution(ctx: Ctx, id: number | null | undefined) {
 }
 
 /**
- * Reconcile a containment-bearing issue's execution with its step anchors: derive the
+ * Reconcile an issue's execution with its step anchors: derive the
  * execution from an anchor when unset, and reject an anchor from a different execution.
  * Without the execution area wired in, anchors are stored unchecked.
  */
@@ -441,14 +441,12 @@ export function create(ctx: Ctx, input: z.output<typeof zIssueCreate>): Issue {
 	checkExecution(ctx, input.executionId);
 	for (const l of input.links) checkLinkTarget(ctx, l.kind, l.targetId);
 
-	// A non-advisory containment holds one execution through its anchor. Advisory holds nothing.
-	const executionId =
-		input.containment === 'advisory'
-			? (input.executionId ?? null)
-			: reconcileExecution(ctx, input.executionId ?? null, [
-					{ field: 'containmentStepId', stepId: input.containmentStepId },
-					{ field: 'raisedStepId', stepId: input.raisedStepId }
-				]);
+	// An advisory issue holds nothing yet, but the anchors it is raised with are what it holds once
+	// someone widens it, so they are checked for every containment.
+	const executionId = reconcileExecution(ctx, input.executionId ?? null, [
+		{ field: 'containmentStepId', stepId: input.containmentStepId },
+		{ field: 'raisedStepId', stepId: input.raisedStepId }
+	]);
 
 	let created!: IssueRow;
 	watchHold(
