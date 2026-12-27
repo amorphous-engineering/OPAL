@@ -176,6 +176,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - A move keeps the lot of a record that has one. A record with no lot can take one on a move, which fills in a blank. Any other lot change is a CORRECT.
 - One serial names one unit of its part. A receipt, an output or a CORRECT refuses the serial of a unit that is on hand, installed in a unit we still have, or reserved for a work order that is not void or closed short. A unit that left stock, alone or inside its assembly, can be received again under its serial.
 - A move joins the stock already at the target only when both have the same lot and the same expiry. Otherwise the two stay separate records.
+- A move joins the stock already at the target only when both have the same lot, expiry and calibration. Otherwise the two stay separate records. A partial move that makes a new record gives it the expiry and the calibration of the source.
 
 ## Reference data
 

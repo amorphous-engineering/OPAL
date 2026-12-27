@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseQty } from '@opal/shared';
-import { stockMove } from '../../src/db/schema/index.ts';
+import { eq } from 'drizzle-orm';
+import { stockMove, stockRecord } from '../../src/db/schema/index.ts';
 import {
 	balanceOf,
 	balancesForPart,
@@ -208,6 +209,19 @@ describe('transfer', () => {
 			expect((await move('3')).body.target).toMatchObject({ opalNumber: split.opalNumber, balance: '5', isExpired: true });
 			expect((await s.call('GET', `/inventory/${good.id}`)).body).toMatchObject({ balance: '3', expirationDate: there });
 		}
+	});
+
+	test('bulk tooling keeps its calibration when it is split, and does not merge into tooling with another', async () => {
+		const s = await setup();
+		const p = makePart(s.db, { isTooling: true, calibrationIntervalDays: 365 });
+		const fresh = await receive(s, p.id, '3', 'B2');
+		const old = await receive(s, p.id, '5', 'A1');
+		for (const id of [fresh.id, old.id]) expect((await s.call('POST', `/inventory/${id}/calibrate`)).status).toBe(200);
+		const overdue = { lastCalibratedAt: '2019-01-01T00:00:00.000Z', calibrationDueAt: '2020-01-01T00:00:00.000Z' };
+		s.db.update(stockRecord).set(overdue).where(eq(stockRecord.id, old.id)).run();
+		const r = await s.call('POST', '/inventory/transfer', { sourceId: old.id, targetLocation: 'B2', quantity: '2' });
+		expect(r.body.target).toMatchObject({ balance: '2', ...overdue, calibrationStatus: 'overdue' });
+		expect((await s.call('GET', `/inventory/${fresh.id}`)).body).toMatchObject({ balance: '3', calibrationStatus: 'ok' });
 	});
 
 	test('a move never changes the lot of a record that has one, whole or part, here or elsewhere', async () => {

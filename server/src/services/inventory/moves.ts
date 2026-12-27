@@ -95,10 +95,11 @@ export function countStock(
  * Move stock to another location. A record with no lot may take one here, which fills in a blank. A
  * record with a lot keeps it: changing a lot is a correction, with a person and a reason.
  *
- * - The target is the stock already there for this part, location, lot and expiry (never for a
- *   serialized unit). The two records exchange the quantity in two paired moves.
+ * - The target is the stock already there for this part, location, lot, expiry and calibration
+ *   (never for a serialized unit). The two records exchange the quantity in two paired moves.
  * - Else a whole move relocates the record. It keeps its OPAL number. One zero move records it.
- * - Else a partial move creates a record with a new OPAL number. A serialized unit is not split.
+ * - Else a partial move creates a record with a new OPAL number and what the source says of its
+ *   material. A serialized unit is not split.
  */
 export function transferStock(
 	ctx: Ctx,
@@ -144,6 +145,8 @@ export function transferStock(
 						eq(stockRecord.location, targetLocation),
 						targetLot === null ? sql`${stockRecord.lotNumber} IS NULL` : eq(stockRecord.lotNumber, targetLot),
 						sql`${stockRecord.expirationDate} IS ${source.expirationDate}`,
+						sql`${stockRecord.lastCalibratedAt} IS ${source.lastCalibratedAt}`,
+						sql`${stockRecord.calibrationDueAt} IS ${source.calibrationDueAt}`,
 						sql`${stockRecord.id} != ${source.id}`
 					)
 				)
@@ -173,6 +176,8 @@ export function transferStock(
 			location: targetLocation,
 			lotNumber: targetLot,
 			expirationDate: source.expirationDate,
+			lastCalibratedAt: source.lastCalibratedAt,
+			calibrationDueAt: source.calibrationDueAt,
 			sourceType: 'transfer'
 		});
 	}

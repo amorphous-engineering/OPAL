@@ -403,6 +403,8 @@ export interface NewStockRecord {
 	serialNumber?: string | null;
 	alias?: string | null;
 	expirationDate?: string | null;
+	lastCalibratedAt?: string | null;
+	calibrationDueAt?: string | null;
 	sourceType: StockSource;
 }
 
@@ -445,7 +447,9 @@ export function createStockRecord(ctx: Ctx, input: NewStockRecord): StockRow {
 		serialNumber: input.serialNumber ?? null,
 		alias: input.alias ?? null,
 		sourceType: input.sourceType,
-		expirationDate: input.expirationDate ?? null
+		expirationDate: input.expirationDate ?? null,
+		lastCalibratedAt: input.lastCalibratedAt ?? null,
+		calibrationDueAt: input.calibrationDueAt ?? null
 	});
 }
 
