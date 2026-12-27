@@ -32,9 +32,10 @@ import {
 	requirement,
 	user
 } from '../../db/schema/index.ts';
+import { today } from '../inventory/index.ts';
 import { projectRefs } from '../org/projects.ts'; // added by projects
 import { EDITABLE, isMutable, LIVE, type RequirementRow } from './lifecycle.ts';
-import { lintRow } from './lint.ts';
+import { lintRow, tbrOverdue } from './lint.ts';
 import { readiness, readyRows } from './readiness.ts';
 import { redlineSegments } from './redline.ts';
 
@@ -479,7 +480,7 @@ const withOwner = (ctx: Pick<Ctx, 'db'>, id: number | null) =>
 		: (ctx.db.select({ name: user.name }).from(user).where(eq(user.id, id)).get()?.name ?? '(no owner)');
 
 /** Live requirements whose TBR closure date has passed. */
-export function overdueTbrs(ctx: Pick<Ctx, 'db'>, at = Date.now(), projectId?: number) {
+export function overdueTbrs(ctx: Pick<Ctx, 'db'>, projectId?: number) {
 	return ctx.db
 		.select()
 		.from(requirement)
@@ -492,11 +493,11 @@ export function overdueTbrs(ctx: Pick<Ctx, 'db'>, at = Date.now(), projectId?: n
 		)
 		.orderBy(asc(requirement.tbrDue))
 		.all()
-		.filter((r) => r.tbrDue !== null && new Date(r.tbrDue).getTime() < at)
+		.filter((r) => r.tbrDue !== null && tbrOverdue(r.tbrDue))
 		.map((r) => ({
 			req: r,
 			owner: withOwner(ctx, r.tbrOwnerId),
-			daysOver: Math.floor((at - new Date(r.tbrDue!).getTime()) / DAY)
+			daysOver: (Date.parse(today()) - Date.parse(r.tbrDue!.slice(0, 10))) / DAY
 		}));
 }
 
@@ -572,7 +573,7 @@ export function summary(ctx: Ctx, projectId?: number): RequirementSummary {
 		verification,
 		readyToBaseline: readyRows(ctx, projectId).length,
 		stale: staleRequirements(ctx, projectId).map(ref),
-		overdueTbrs: overdueTbrs(ctx, Date.now(), projectId).map((o) => ({
+		overdueTbrs: overdueTbrs(ctx, projectId).map((o) => ({
 			...ref(o.req),
 			owner: o.owner,
 			daysOver: o.daysOver,

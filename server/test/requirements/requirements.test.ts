@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
 import { apiToken, auditLog, partRequirement, requirement } from '../../src/db/schema/index.ts';
+import { today } from '../../src/services/inventory/index.ts';
 import { PROJECT_CONFIG_KEY } from '../../src/services/org/project.ts';
 import { setSetting } from '../../src/services/org/settings.ts';
 import { GOOD, setup } from './helpers.ts';
 import { createTestProject } from '../helpers/project.ts'; // added by projects
 
+/** A due date as the form stores it. */
+const due = (days: number) => `${today(days)}T00:00:00Z`;
 const iso = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
 
 describe('creating and editing', () => {
@@ -1224,7 +1227,7 @@ describe('dashboard', () => {
 		const { req, call, mkPart } = await setup();
 		const root = await req();
 		const leaf = await req({ parentId: root.id });
-		await req({ tbr: true, tbrDue: iso(-3) });
+		await req({ tbr: true, tbrDue: due(-3) });
 		const p = mkPart('Feed Manifold', 'P-1');
 		await call('POST', `/requirements/parts/${p.id}`, { reqNumber: leaf.reqNumber });
 		const s = (await call('GET', '/requirements/summary')).body;
@@ -1245,6 +1248,18 @@ describe('dashboard', () => {
 		await call('POST', `/requirements/${cancelled.id}/cancel`, { reason: 'dropped' });
 		const s = (await call('GET', '/requirements/summary')).body;
 		expect(s.overdueTbrs.map((o: any) => [o.reqNumber, o.owner])).toEqual([['REQ-0001', 'ABBY']]);
+	});
+
+	test('a TBR is due through its due date, and overdue by one day on the day after', async () => {
+		const { req, call, admin } = await setup();
+		const last = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(0) });
+		const over = await req({ tbr: true, tbrOwnerId: admin.id, tbrDue: due(-1) });
+		const s = (await call('GET', '/requirements/summary')).body;
+		expect(s.overdueTbrs.map((o: any) => [o.id, o.daysOver])).toEqual([[over.id, 1]]);
+		const lint = async (id: number) =>
+			(await call('GET', `/requirements/${id}/dossier`)).body.lint.filter((f: any) => f.message.includes('overdue'));
+		expect(await lint(last.id)).toEqual([]);
+		expect(await lint(over.id)).toHaveLength(1);
 	});
 
 	test('a draft with block lint is stuck only after seven days', async () => {

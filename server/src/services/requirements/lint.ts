@@ -7,6 +7,7 @@
  * is judgment and stays out of code.
  */
 import type { RequirementFinding as Finding } from '@opal/shared';
+import { today } from '../inventory/index.ts';
 import { LINT_RULES } from './lint-rules.ts';
 
 const RULES = new Map(LINT_RULES.map((r) => [r.name, r]));
@@ -206,6 +207,9 @@ export interface LintFields {
 	reqNumber?: string | null;
 }
 
+/** A TBR is due on a calendar date, so it is overdue from the day after. */
+export const tbrOverdue = (due: string) => today() > due.slice(0, 10);
+
 /**
  * Full requirement lint: the statement plus the baseline-readiness fields. The messages for
  * rationale, TBD and TBR are what the baseline operation reports to its caller.
@@ -235,7 +239,7 @@ export function lintRequirement(statement: string, f: LintFields = {}): Finding[
 		}
 		if (!f.tbrDue) {
 			findings.push(finding('tbd_tbr_discipline', 'TBR requires a closure due date before baselining'));
-		} else if (new Date(f.tbrDue).getTime() < Date.now()) {
+		} else if (tbrOverdue(f.tbrDue)) {
 			findings.push(
 				finding(
 					'tbd_tbr_discipline',
