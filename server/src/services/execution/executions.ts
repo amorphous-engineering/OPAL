@@ -335,13 +335,15 @@ export function previewCut(
 		const per = parseQty(k.quantity);
 		return line(k.partId, per, (per * input.quantity) as Qty, null);
 	});
-	// Step kits aggregate by part and usage. Tooling is used and returned: one set, not one per work order.
+	// Step kits aggregate by part and usage. Tooling is used and returned: one set, the most that any
+	// one step uses, not one per step or per work order.
 	const agg = new Map<string, { partId: number; usage: 'consume' | 'tooling'; per: number }>();
 	for (const s of snap.steps) {
 		for (const k of s.kit) {
 			const key = `${k.partId}:${k.usage}`;
 			const cur = agg.get(key) ?? { partId: k.partId, usage: k.usage, per: 0 };
-			cur.per += parseQty(k.quantity);
+			const qty = parseQty(k.quantity);
+			cur.per = k.usage === 'tooling' ? Math.max(cur.per, qty) : cur.per + qty;
 			agg.set(key, cur);
 		}
 	}
