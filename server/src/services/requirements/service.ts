@@ -687,7 +687,10 @@ export function withdrawVerification(
 
 export function unassign(ctx: Ctx, id: number): { ok: true } {
 	const row = loadLink(ctx, id);
-	requireLive(ctx, row.requirementId);
+	const req = requireLive(ctx, row.requirementId);
+	// As in updateLink: a waiver on a baselined requirement is a person's decision, so a token cannot
+	// drop it and allocate the part again as open.
+	if (req.lifecycleState === 'baselined' && row.status !== 'open') requirePerson(ctx);
 	if (row.status === 'verified')
 		throw conflict('link_verified', 'This link is verified: withdraw the verification, then mark it not applicable');
 	if (withdrawalsByLink(ctx, [id]).size)

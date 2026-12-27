@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { auditLog, partRequirement, requirement } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, partRequirement, requirement } from '../../src/db/schema/index.ts';
 import { PROJECT_CONFIG_KEY } from '../../src/services/org/project.ts';
 import { setSetting } from '../../src/services/org/settings.ts';
 import { GOOD, setup } from './helpers.ts';
@@ -1467,6 +1467,28 @@ describe('cancelling and recording verification are a person\'s acts', () => {
 		const v = (await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'x' })).body;
 		expect(v).toMatchObject({ status: 'verified', verifiedBy: { id: admin.id } });
 		expect(v.verifiedAt).toBeTruthy();
+	});
+
+	test('a waiver or a not applicable on a baselined requirement is removed by a person, not by an API token', async () => {
+		const { req, call, as, admin, mkPart, baseline, db } = await setup();
+		db.insert(apiToken).values({ id: 1, userId: admin.id, name: 'agent', tokenHash: 'x', createdAt: iso(0) }).run();
+		const r = await req();
+		await baseline(r.id);
+		const allocate = async (pn: string) =>
+			(await call('POST', `/requirements/parts/${mkPart('Bracket', pn).id}`, { reqNumber: r.reqNumber })).body;
+		for (const [pn, status] of [['P-1', 'waived'], ['P-2', 'not_applicable']] as const) {
+			as(admin);
+			const path = `/requirements/allocations/${(await allocate(pn)).id}`;
+			expect((await call('PATCH', path, { status })).status).toBe(200);
+			as(token(admin));
+			expect((await call('DELETE', path)).status).toBe(403);
+			as(admin);
+			expect((await call('DELETE', path)).status).toBe(200);
+		}
+		// An open allocation holds no decision yet.
+		const open = await allocate('P-3');
+		as(token(admin));
+		expect((await call('DELETE', `/requirements/allocations/${open.id}`)).status).toBe(200);
 	});
 
 	test('verified is set only by verify, so it always carries who and when', async () => {

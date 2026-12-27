@@ -770,7 +770,7 @@ export const requirements = {
 		method: 'DELETE',
 		path: '/requirements/allocations/:id',
 		summary:
-			'Remove a requirement link from a part. Refused on a link that is verified or that has a withdrawn verification: those stay on the record.',
+			'Remove a requirement link from a part. Refused on a link that is verified or that has a withdrawn verification: those stay on the record. On a baselined requirement, a waived or not applicable link is removed by a person only.',
 		input: z.object({ id: zId }),
 		output: zOk,
 		access: 'signed-in',

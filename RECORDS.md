@@ -131,6 +131,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - A verification is recorded only against baselined text. A draft can still change, so its allocations offer no VERIFIED.
 - A verification stays until someone takes it back with WITHDRAW VERIFICATION (a person, reason required). The allocation shows who verified, who withdrew, when and why.
 - A verified allocation cannot be removed, nor can one with a withdrawn verification. Mark it not applicable.
+- On a baselined requirement, only a person sets or removes a waiver or a not applicable.
 - The notes of a verified allocation stay as verified. Withdraw the verification to change them.
 
 ## Risk
