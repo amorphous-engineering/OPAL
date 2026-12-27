@@ -184,6 +184,18 @@ describe('updating users', () => {
 		expect((await call(admin, 'PATCH', `/users/${admin.id}`, { isAdmin: false })).status).toBe(200);
 	});
 
+	test('a deactivated admin can lose admin while one active admin remains', async () => {
+		const { call, makeUser } = await setup();
+		const admin = makeUser('root', { admin: true });
+		const gone = makeUser('gone', { admin: true });
+		expect((await call(admin, 'PATCH', `/users/${gone.id}`, { isActive: false })).status).toBe(200);
+		const demoted = await call(admin, 'PATCH', `/users/${gone.id}`, { isAdmin: false });
+		expect(demoted.status).toBe(200);
+		expect(demoted.json.isAdmin).toBe(false);
+		// The one active admin is still protected.
+		expect((await call(admin, 'PATCH', `/users/${admin.id}`, { isAdmin: false })).status).toBe(400);
+	});
+
 	test('deactivating a user ends their sessions', async () => {
 		const { db, call, makeUser, addSession } = await setup();
 		const admin = makeUser('root', { admin: true });

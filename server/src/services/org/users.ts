@@ -193,8 +193,8 @@ export function updateUser(ctx: Ctx, input: z.output<typeof zUserUpdate> & { id:
 		profile.workcenterId = fields.workcenterId;
 	}
 
-	const losesAdmin =
-		(fields.isAdmin === false && target.isAdmin) || (fields.isActive === false && target.isAdmin && target.isActive);
+	// Only an active admin counts: taking admin off a deactivated account leaves the count as it was.
+	const losesAdmin = target.isAdmin && target.isActive && (fields.isAdmin === false || fields.isActive === false);
 	if (losesAdmin && activeAdminCount(ctx.db) <= 1) {
 		throw new OpalError(400, 'last_admin', 'Cannot remove the last admin');
 	}
