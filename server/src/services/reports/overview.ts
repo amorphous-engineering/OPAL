@@ -174,7 +174,6 @@ registerOverviewSection('purchases', (ctx) => {
 // ---------------------------------------------------------------- calibration and expiry
 
 registerOverviewSection('stockAttention', (ctx) => {
-	const today = new Date().toISOString().slice(0, 10);
 	const href = (r: { opalNumber: string }) => `/inventory/opal/${r.opalNumber}`;
 	const row = (
 		r: ReturnType<typeof expiringStock>[number],
@@ -190,9 +189,7 @@ registerOverviewSection('stockAttention', (ctx) => {
 	});
 	const rows = [
 		...calibrationReport(ctx).overdue.map((r) => row(r, 'calibration_overdue', r.calibrationDueAt!)),
-		...expiringStock(ctx).map((r) =>
-			row(r, r.expirationDate! < today ? 'expired' : 'expiring', r.expirationDate!)
-		)
+		...expiringStock(ctx).map((r) => row(r, r.isExpired ? 'expired' : 'expiring', r.expirationDate!))
 	];
 	return {
 		items: rows.slice(0, CAP),

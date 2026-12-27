@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
 import { parseQty } from '@opal/shared';
 import { project, user } from '../../src/db/schema/index.ts';
 import { createApp } from '../../src/app.ts';
@@ -98,6 +98,22 @@ describe('overview', () => {
 		expect(kinds.filter((k: string) => k === 'expired').length).toBe(1);
 		expect(kinds.filter((k: string) => k === 'expiring').length).toBe(1);
 		expect(o.stockAttention.flagged).toBe(o.stockAttention.total - 1);
+	});
+
+	test('the overview and the stock record agree on what is expired in the evening west of UTC', async () => {
+		const zone = process.env.TZ;
+		process.env.TZ = 'America/Los_Angeles';
+		setSystemTime(new Date('2026-07-02T02:00:00Z')); // 19:00 on July 1 at the site
+		try {
+			const s = await setup();
+			const [r] = receiveStock(s.ctx, { partId: makePart(s.db).id, quantity: parseQty('1'), location: 'A', expirationDate: '2026-07-01' });
+			expect(r!.isExpired).toBe(false);
+			expect((await s.call('GET', '/overview')).body.stockAttention).toMatchObject({ items: [{ kind: 'expiring' }], flagged: 0 });
+		} finally {
+			setSystemTime();
+			if (zone === undefined) delete process.env.TZ;
+			else process.env.TZ = zone;
+		}
 	});
 
 	test('only open risks with a score above 12 are high', async () => {
