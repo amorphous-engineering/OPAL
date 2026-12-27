@@ -128,8 +128,15 @@ export function fromInput(value: string): string | undefined {
 	const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
 	if (!m) return undefined;
 	const [y, mo, d, h, mi] = m.slice(1).map(Number);
-	const at =
-		timeMode() === 'utc' ? new Date(Date.UTC(y, mo - 1, d, h, mi)) : new Date(y, mo - 1, d, h, mi);
+	// Set the year on its own: the Date constructors read a year below 100 as 19xx.
+	const at = new Date(0);
+	if (timeMode() === 'utc') {
+		at.setUTCFullYear(y, mo - 1, d);
+		at.setUTCHours(h, mi, 0, 0);
+	} else {
+		at.setFullYear(y, mo - 1, d);
+		at.setHours(h, mi, 0, 0);
+	}
 	return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
 
