@@ -594,14 +594,16 @@ export function updateIssue(ctx: Ctx, input: z.output<typeof zIssueUpdate>): Iss
 	}
 
 	if (input.executionId !== undefined && input.executionId !== before.executionId) {
+		// Without a work order the issue holds nothing yet, so its first one only adds a hold.
+		const holds = isBlocking(before) && before.executionId !== null;
 		if (input.executionId === null) {
-			if (isBlocking(before))
+			if (holds)
 				throw refuse(
 					`${before.issueNumber} is undispositioned; sign a disposition before detaching its work order`
 				);
 		} else {
 			// Moving the issue would release the hold on the first work order with no disposition.
-			if (isBlocking(before))
+			if (holds)
 				throw refuse(
 					`${before.issueNumber} is undispositioned; sign a disposition before moving it to another work order`
 				);

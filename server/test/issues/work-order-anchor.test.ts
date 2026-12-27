@@ -27,3 +27,19 @@ describe('the step an advisory issue is raised at', () => {
 		expect((await t.complete(e.id, '1')).status).toBe(409);
 	});
 });
+
+describe('the first work order of an issue', () => {
+	test('can be set while the issue is undispositioned, because it only adds a hold', async () => {
+		const t = await setup();
+		const pid = await t.published(['A', 'B']);
+		const e = await t.cut(pid);
+		const i = (await raise(t, { issueType: 'non_conformance', containment: 'wo' })).json;
+		const put = await t.call('PATCH', `/issues/${i.id}`, { executionId: e.id });
+		expect([put.status, put.json.executionId]).toEqual([200, e.id]);
+		expect((await t.ok('GET', `/executions/${e.id}/holds`)).held).toBe(true);
+		// From here the hold stands: the next move needs the disposition.
+		const next = await t.cut(pid);
+		expect((await t.call('PATCH', `/issues/${i.id}`, { executionId: next.id })).status).toBe(409);
+		expect((await t.call('PATCH', `/issues/${i.id}`, { executionId: null })).status).toBe(409);
+	});
+});
