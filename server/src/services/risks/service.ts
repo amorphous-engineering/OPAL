@@ -553,12 +553,20 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 
 // ---- review stamp ----
 
-/** The entire review ceremony: "reviewed now, by me" on every risk in the set. */
+/** The entire review ceremony: "reviewed now, by me" on every live risk in the set. */
 export function reviewStamp(ctx: Ctx, input: RiskFilters & { riskIds?: number[] }) {
-	const rows = input.riskIds
-		? ctx.db.select().from(risk).where(inArray(risk.id, input.riskIds)).all()
-		: ctx.db.select().from(risk).where(where(input)).all();
-	if (!rows.length) throw notFound('Matching risks');
+	// The list shows closed and realized risks too. They are finished paper: nobody reviews them.
+	const rows = ctx.db
+		.select()
+		.from(risk)
+		.where(
+			and(
+				inArray(risk.disposition, [...RISK_LIVE_DISPOSITIONS]),
+				input.riskIds ? inArray(risk.id, input.riskIds) : where(input)
+			)
+		)
+		.all();
+	if (!rows.length) throw notFound('Matching live risks');
 	const reviewedAt = now();
 	const by = actorUserId(ctx.actor);
 	for (const r of rows) writeUpdate(ctx, risk, r.id, { lastReviewedAt: reviewedAt, lastReviewedById: by });

@@ -654,6 +654,23 @@ describe('history, review stamp and delete', () => {
 		expect((await t.call('GET', '/risks?q=RISK-00004')).body.items[0].lastReviewedAt).toBeNull();
 	});
 
+	test('review stamp leaves closed and realized risks alone, by filter or by id', async () => {
+		const t = await setup();
+		const live = await t.mk();
+		const held = await ready(t);
+		await t.call('POST', `/risks/${held.id}/accept`, {});
+		const closed = await t.mk();
+		await t.call('POST', `/risks/${closed.id}/disposition`, { disposition: 'closed', note: 'design changed' });
+		const realized = await t.mk();
+		const i = await t.mkIssue('It happened');
+		await t.call('POST', `/risks/${realized.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id });
+		expect((await t.call('POST', '/risks/review-stamp', {})).body.stamped).toBe(2);
+		const at = async (id: number) => (await t.call('GET', `/risks/${id}`)).body.lastReviewedAt;
+		expect([await at(live.id), await at(held.id)]).toEqual([expect.any(String), expect.any(String)]);
+		expect([await at(closed.id), await at(realized.id)]).toEqual([null, null]);
+		expect((await t.call('POST', '/risks/review-stamp', { riskIds: [closed.id] })).status).toBe(404);
+	});
+
 	test('review stamp honours the matrix cell filter', async () => {
 		const t = await setup();
 		await t.mk({ probability: 2, impact: 2 });

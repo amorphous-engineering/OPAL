@@ -301,7 +301,7 @@ export const risks = {
 		method: 'POST',
 		path: '/risks/review-stamp',
 		summary:
-			'Stamp "reviewed now, by me" on the listed risks, or on every risk matching the filters. Human only.',
+			'Stamp "reviewed now, by me" on the listed risks, or on every risk matching the filters. A closed or realized risk is left alone. Human only.',
 		input: zRiskFilters.extend({ riskIds: z.array(zId).min(1).optional() }),
 		output: z.object({ stamped: z.number().int(), reviewedAt: zTimestamp }),
 		access: 'signed-in',
