@@ -1,15 +1,14 @@
 <script lang="ts">
 	// Parts a step uses. Execute mode picks the stock record each part is drawn
 	// from and consumes it against the step; tooling is recorded, not deducted.
-	import { untrack } from 'svelte';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { State } from '#lib/components/opal/index.js';
-	import { qtyUnit } from '#lib/format.js';
+	import { qtyLeft, qtyUnit } from '#lib/format.js';
 	import { useDoc, type StockRecord } from './controller.js';
 	import StockPicker, { type StockOption } from './StockPicker.svelte';
 	import KitEditor from './author/KitEditor.svelte';
-	import type { DocStep } from './types.js';
+	import type { DocStep, DocStepKitItem } from './types.js';
 
 	let { step }: { step: DocStep } = $props();
 	const ctl = useDoc();
@@ -19,15 +18,23 @@
 			!!ctl.actions.consume &&
 			(step.status === 'pending' || step.status === 'in_progress')
 	);
-	const consumedParts = $derived(new Set(step.consumptions.map((c) => c.part_id)));
-	const open = $derived(
-		workable ? step.step_kit.filter((k) => !consumedParts.has(k.part_id) && !k.struck_by) : []
-	);
+	/** What the step still needs of a line. Tooling is used once, whatever quantity was recorded. */
+	const left = (k: DocStepKitItem) => {
+		const used = step.consumptions.filter((c) => c.part_id === k.part_id);
+		if (k.usage_type === 'tooling') return used.length ? 0 : k.quantity_required;
+		return qtyLeft(
+			k.quantity_required,
+			used.map((c) => c.quantity)
+		);
+	};
+	const open = $derived(workable ? step.step_kit.filter((k) => !k.struck_by && left(k) > 0) : []);
 	/** Lines a released redline replaced: struck, never drawn from. */
 	const struck = $derived(step.step_kit.filter((k) => k.struck_by));
 
 	let stock = $state<Record<number, StockRecord[]>>({});
 	let pick = $state<Record<number, { record: string; qty: string }>>({});
+	/** The remainder each line was filled in for. Not state: only the effect below reads it. */
+	const filled: Record<number, number> = {};
 	let busy = $state(false);
 
 	// "INTO CHASSIS OPAL-0042": the slot's label and the unit named there, once there is one.
@@ -42,21 +49,26 @@
 	$effect(() => {
 		if (!workable || !ctl.actions.loadStock) return;
 		for (const k of open) {
-			if (untrack(() => stock[k.part_id])) continue;
+			const need = left(k);
+			// A line starts over when its remainder changed, and keeps what was typed until then.
+			if (filled[k.part_id] === need) continue;
 			ctl.actions.loadStock(k.part_id).then((records) => {
+				if (left(k) !== need || filled[k.part_id] === need) return;
+				filled[k.part_id] = need;
 				const usable = records.filter((r) => Number(r.quantity) > 0);
 				stock[k.part_id] = usable;
 				// Oldest stock first. Draw what it holds, and the rest comes from the next oldest.
+				// A part with no stock draws 0, so it does not hold back the other lines.
 				const oldest = usable[0];
-				const draw =
-					oldest && k.usage_type !== 'tooling'
-						? Math.min(k.quantity_required, Number(oldest.quantity))
-						: k.quantity_required;
-				pick[k.part_id] = { record: oldest ? String(oldest.id) : '', qty: String(draw) };
+				const held = k.usage_type === 'tooling' ? need : Number(oldest?.quantity);
+				pick[k.part_id] = oldest
+					? { record: String(oldest.id), qty: String(Math.min(need, held)) }
+					: { record: '', qty: '0' };
 			});
 		}
 	});
 
+	const drawing = $derived(open.some((k) => Number(pick[k.part_id]?.qty) > 0));
 	async function consume() {
 		const items = open
 			.map((k) => ({ k, p: pick[k.part_id] }))
@@ -139,7 +151,9 @@
 				</tbody>
 			</table>
 			<div>
-				<Button size="sm" variant="outline" disabled={busy} onclick={consume}>CONSUME PARTS</Button>
+				<Button size="sm" variant="outline" disabled={busy || !drawing} onclick={consume}
+					>CONSUME PARTS</Button
+				>
 			</div>
 		{:else if !step.consumptions.length}
 			<ul class="m-0 list-none p-0 font-mono text-xs text-muted-foreground">

@@ -233,6 +233,8 @@ export class ExecutionStore implements DocController {
 	async refresh() {
 		try {
 			const next = adaptDocument(await opal.execution.document({ id: this.id }));
+			// A refresh means something changed, so stock read before it can be used up.
+			this.stock = {};
 			this.applyDocument(next);
 			this.error = null;
 		} catch (e) {
