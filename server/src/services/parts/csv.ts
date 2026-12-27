@@ -112,13 +112,16 @@ export function preview(ctx: Ctx, csv: string): Preview {
 		if (key) columns.set(key, n);
 	});
 	if (!columns.has('name')) throw new OpalError(400, 'invalid_csv', "CSV must have a 'Name' column");
+	if (table.length > MAX_IMPORT_ROWS) {
+		throw new OpalError(400, 'invalid_csv', `The CSV file has ${table.length} rows. One import takes at most ${MAX_IMPORT_ROWS}`);
+	}
 
 	const have = existing(ctx);
 	const config = getProjectConfig(ctx.db);
 	const validTiers = config ? config.tiers.map((t) => t.level) : [1, 2, 3, 4, 5];
 	const lowest = Math.min(...validTiers);
 
-	const rows = table.slice(0, MAX_IMPORT_ROWS).map((cells, i): Preview['rows'][number] => {
+	const rows = table.map((cells, i): Preview['rows'][number] => {
 		const d: Record<string, string> = {};
 		for (const [key, n] of columns) d[key] = (cells[n] ?? '').trim();
 		const errors: string[] = [];

@@ -127,6 +127,15 @@ describe('parts csv import', () => {
 		expect((await api('GET', '/parts')).json.items).toHaveLength(2);
 	});
 
+	test('preview refuses a file with more rows than one import takes, and says how many it has', async () => {
+		const { api } = await setup();
+		const file = (n: number) => CSV(['name', ...Array.from({ length: n }, (_, i) => `P${i}`)]);
+		expect((await api('POST', '/parts/import/preview', { csv: file(5000) })).json.totalRows).toBe(5000);
+		const res = await api('POST', '/parts/import/preview', { csv: file(5001) });
+		expect(res.status).toBe(400);
+		expect(res.json.message).toContain('5001 rows');
+	});
+
 	test('import refuses more than 5000 rows', async () => {
 		const { api } = await setup();
 		const rows = Array.from({ length: 5001 }, (_, i) => ({ name: `P${i}` }));
