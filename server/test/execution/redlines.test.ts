@@ -233,6 +233,21 @@ describe('redlines', () => {
 		expect(refused.status).toBe(409);
 	});
 
+	test('a draft is not rewritten under an issue anchored at one of its steps', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t, ['A', 'B', 'C']);
+		const r = (await redline(t, e, nc.id)).json;
+		const bound = (await t.nc(e.id, '3', { containment: 'step', containmentStepId: await t.stepOf(e.id, '2R1.1') })).json;
+		const body = { title: 'Rework bracket', steps: [{ title: 'Grind' }] };
+		const refused = await t.call('PUT', `/executions/${e.id}/redlines/${r.id}`, body);
+		expect(refused.status).toBe(409);
+		expect(refused.json.message).toContain(`${bound.issueNumber} is anchored at one of its steps`);
+		expect((await t.ok('GET', `/issues/${bound.id}`)).containmentStepId).toBe(await t.stepOf(e.id, '2R1.1'));
+		// The boundary moves off the draft first, and then the draft is free.
+		await t.ok('POST', `/issues/${bound.id}/containment`, { containment: 'step', containmentStepId: null, note: 'held where it was raised' });
+		expect((await t.call('PUT', `/executions/${e.id}/redlines/${r.id}`, body)).status).toBe(200);
+	});
+
 	test('a draft written after the disposition is released on its own, by a person', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t, ['A', 'B']);

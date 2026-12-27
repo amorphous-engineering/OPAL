@@ -185,9 +185,34 @@ export function createRedline(
 	return present(ctx.db, mm, [...mm.rows].find((r) => r.adhoc?.id === op.id)!);
 }
 
+/**
+ * Refuse to remove step rows that something refers to. Notes, labor, signatures, data and claims hang
+ * off a step that is still `pending`, and an issue may be anchored there. The foreign keys would erase
+ * the first and clear the second with no audit row, and a cleared anchor moves the hold of its issue.
+ * Rule 7: a record that holds work is kept.
+ */
+function refuseRecorded(db: Db, verb: 'edit' | 'delete', rows: Row[]) {
+	const ids = rows.map((r) => r.id);
+	const anchored = db
+		.select({ n: issue.issueNumber })
+		.from(issue)
+		.where(or(inArray(issue.raisedStepId, ids), inArray(issue.containmentStepId, ids)))
+		.get();
+	if (anchored) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: ${anchored.n} is anchored at one of its steps`);
+	const worked =
+		rows.some((r) => r.se.firstFocusedAt !== null || r.se.dataCaptured != null || r.se.startedAt !== null || r.se.skipReason !== null) ||
+		db.select({ id: stepNote.id }).from(stepNote).where(inArray(stepNote.stepExecutionId, ids)).get() ||
+		db.select({ id: workInterval.id }).from(workInterval).where(inArray(workInterval.opStepId, ids)).get() ||
+		db.select({ id: signoff.id }).from(signoff).where(inArray(signoff.stepExecutionId, ids)).get() ||
+		db.select({ id: dataPoint.id }).from(dataPoint).where(inArray(dataPoint.stepExecutionId, ids)).get() ||
+		db.select({ id: executionParticipant.id }).from(executionParticipant).where(inArray(executionParticipant.focusStepId, ids)).get() ||
+		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, ids)).get();
+	if (worked) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: work is recorded on it`);
+}
+
 const releasedRefusal = (op: Row) => new OpalError(409, 'redline_released', `${op.number} is released; a released redline is pen`);
 
-/** Rewrite a draft: its title, its steps and the kit lines it replaces. Nothing in a draft is worked. */
+/** Rewrite a draft: its title, its steps and the kit lines it replaces. The steps are replaced, so nothing may refer to them. */
 export function updateRedline(
 	ctx: Ctx,
 	input: { id: number; redlineId: number; title: string; steps: StepInput[]; strikes?: RedlineStrike[] }
@@ -199,6 +224,7 @@ export function updateRedline(
 	checkKits(ctx, input.steps);
 	const strikes = checkStrikes(m, input.strikes ?? [], op.id);
 	const kids = m.children.get(op.id) ?? [];
+	refuseRecorded(ctx.db, 'edit', kids);
 	for (const k of kids) remove(ctx, stepExecution, k.id);
 	for (const k of kids) remove(ctx, adhocStep, k.adhoc!.id);
 	const row = update(ctx, adhocStep, op.adhoc!.id, { title: input.title.trim(), strikes: strikes.length ? strikes : null });
@@ -277,23 +303,7 @@ export function deleteRedline(ctx: Ctx, input: { id: number; redlineId: number }
 		throw new OpalError(409, 'redline_started', 'Cannot delete redline op: op is no longer pending');
 	}
 	const stepIds = [op.id, ...kids.map((k) => k.id)];
-	// Notes, labor, signatures, data and claims hang off a step that is still `pending`, and the
-	// FK cascades would erase them with no audit row. Rule 7: a record that holds work is kept.
-	const db = ctx.db;
-	const worked =
-		[op, ...kids].some((r) => r.se.firstFocusedAt !== null || r.se.dataCaptured != null || r.se.startedAt !== null || r.se.skipReason !== null) ||
-		db.select({ id: stepNote.id }).from(stepNote).where(inArray(stepNote.stepExecutionId, stepIds)).get() ||
-		db.select({ id: workInterval.id }).from(workInterval).where(inArray(workInterval.opStepId, stepIds)).get() ||
-		db.select({ id: signoff.id }).from(signoff).where(inArray(signoff.stepExecutionId, stepIds)).get() ||
-		db.select({ id: dataPoint.id }).from(dataPoint).where(inArray(dataPoint.stepExecutionId, stepIds)).get() ||
-		db.select({ id: executionParticipant.id }).from(executionParticipant).where(inArray(executionParticipant.focusStepId, stepIds)).get() ||
-		db.select({ id: stockMove.id }).from(stockMove).where(inArray(stockMove.stepExecutionId, stepIds)).get() ||
-		db
-			.select({ id: issue.id })
-			.from(issue)
-			.where(or(inArray(issue.raisedStepId, stepIds), inArray(issue.containmentStepId, stepIds)))
-			.get();
-	if (worked) throw new OpalError(409, 'redline_started', 'Cannot delete redline op: work is recorded on it');
+	refuseRecorded(ctx.db, 'delete', [op, ...kids]);
 	// Nothing records work now, so the rows below are empty drafts. Each goes through remove().
 	for (const id of stepIds) detachAll(ctx, { type: 'step_execution', id });
 	for (const id of stepIds) remove(ctx, stepExecution, id);
