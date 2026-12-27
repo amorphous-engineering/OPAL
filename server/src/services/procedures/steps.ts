@@ -361,6 +361,10 @@ export function moveStep(
 		if (rows.some((r) => r.parentStepId === step.id)) {
 			throw invalid('op_has_substeps', 'An OP with sub-steps stays top-level');
 		}
+		// Execution asks for units on OPs only, so a required one would go unasked.
+		if (step.parentStepId === null && step.units?.length) {
+			throw invalid('units_on_op', 'An OP that names units stays top-level. Remove its units first', { units: 'OPs only' });
+		}
 	}
 	if (step.parentStepId === null && input.parentId !== null) {
 		// Demoted to a sub-step: it no longer gates or is gated.

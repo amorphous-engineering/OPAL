@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { zProcedureSnapshot } from '@opal/shared';
 import { eq } from 'drizzle-orm';
-import { attachment, procedureVersion } from '../../src/db/schema/index.ts';
+import { attachment, procedureStep, procedureVersion } from '../../src/db/schema/index.ts';
 import { snapshotFromLegacy } from '../../src/services/procedures/snapshot.ts';
 import { existsSync } from 'node:fs';
 import { blobPath, purgeOrphanBlobs } from '../../src/services/platform/attachments.ts';
@@ -55,6 +55,18 @@ describe('publishing', () => {
 		expect(blocked.json.message).toContain(draftPart.internalPn);
 		await s.ok('POST', `/parts/${draftPart.id}/activate`, { cause: 'test' });
 		expect((await s.call('POST', `/procedures/${p.id}/publish`, {})).status).toBe(200);
+	});
+
+	test('a draft with units on a sub-step cannot be published', async () => {
+		const s = await setup();
+		const p = await s.proc('Launch');
+		const rocket = await s.part('Rocket');
+		const { a } = await s.tree(p.id);
+		// An older server let an OP with units move under another OP.
+		s.db.update(procedureStep).set({ units: [{ key: 'rocket', label: 'Rocket', partId: rocket.id, required: true }] }).where(eq(procedureStep.id, a.id)).run();
+		const r = await s.call('POST', `/procedures/${p.id}/publish`, {});
+		expect([r.status, r.json.error]).toEqual([409, 'units_on_op']);
+		expect(r.json.message).toContain('1.1');
 	});
 
 	test('the snapshot matches the shared schema and holds everything execution needs', async () => {

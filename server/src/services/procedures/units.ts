@@ -11,9 +11,11 @@ import { stepRows } from './draft.ts';
 import { invalid } from './steps.ts';
 
 /** Check a step's new slots: an OP, keys unique in the procedure, serialized parts. */
-export function checkUnits(db: Db, procedureId: number, step: { id: number; parentStepId: number | null }, units: UnitSlot[]): UnitSlot[] | null {
+export function checkUnits(db: Db, procedureId: number, step: { id: number; parentStepId: number | null; units?: UnitSlot[] | null }, units: UnitSlot[]): UnitSlot[] | null {
 	if (!units.length) return null;
-	if (step.parentStepId !== null) throw invalid('units_on_op', 'Units are named on an OP, not on a sub-step', { units: 'OPs only' });
+	// An older server let units reach a sub-step. They can be removed one at a time, and none added.
+	const had = new Set((step.units ?? []).map((u) => u.key));
+	if (step.parentStepId !== null && units.some((u) => !had.has(u.key))) throw invalid('units_on_op', 'Units are named on an OP, not on a sub-step', { units: 'OPs only' });
 	const taken = new Set(
 		stepRows(db, procedureId)
 			.filter((s) => s.id !== step.id)
@@ -52,8 +54,8 @@ export function checkInto(db: Db, procedureId: number, into: string | null, usag
 }
 
 /**
- * What publishing refuses: slots on a build, a line installing into a slot that is gone, and a
- * part that is both a unit slot and a tooling line (one unit, recorded one way).
+ * What publishing refuses: slots on a build or on a sub-step, a line installing into a slot that
+ * is gone, and a part that is both a unit slot and a tooling line (one unit, recorded one way).
  */
 export function checkSnapshotUnits(snap: ProcedureSnapshot): void {
 	const slots = snap.steps.flatMap((s) => s.units ?? []);
@@ -62,6 +64,9 @@ export function checkSnapshotUnits(snap: ProcedureSnapshot): void {
 	}
 	const keys = new Set(slots.map((u) => u.key));
 	for (const s of snap.steps) {
+		if (s.parentId !== null && s.units?.length) {
+			throw conflict('units_on_op', `Step ${s.number} names units, and only an OP does. Clear its units or move it to the top level`);
+		}
 		for (const k of s.kit) {
 			if (k.into !== undefined && !keys.has(k.into)) {
 				throw conflict('unknown_slot', `Step ${s.number} installs into '${k.into}', which no OP declares`);

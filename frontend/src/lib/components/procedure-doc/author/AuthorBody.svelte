@@ -115,7 +115,8 @@
 	</MarkdownEditor>
 
 	<StepImages bind:this={images} images={step.images} {step} />
-	{#if isOp}<UnitSlotsEditor bind:this={unitSlots} {step} />{/if}
+	<!-- A sub-step names no units, but an older draft can hold some: shown so they can be removed. -->
+	{#if isOp || step.units?.length}<UnitSlotsEditor bind:this={unitSlots} {step} />{/if}
 	<KitEditor bind:this={kit} {step} />
 	<CaptureFields bind:this={fields} {step} />
 	<SignoffEditor bind:this={signoff} bind:opened={signoffOpen} {step} {op} />

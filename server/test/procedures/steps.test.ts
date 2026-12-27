@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { auditLog } from '../../src/db/schema/index.ts';
+import { eq } from 'drizzle-orm';
+import { auditLog, procedureStep } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 async function fx() {
@@ -132,6 +133,40 @@ describe('step tree', () => {
 		await s.ok('PUT', `/procedures/${s.pid}/steps/${leaf.id}/dependencies`, { dependsOn: [op1.id] });
 		const r = (await s.call('POST', `/procedures/${s.pid}/steps/${leaf.id}/move`, { parentId: op2.id, index: 0 })).json;
 		expect(r).toMatchObject({ number: '2.1', level: 1, dependsOn: [], strictSequence: false });
+	});
+
+	test('an OP that names units stays an OP, because a sub-step names none', async () => {
+		const s = await setup();
+		const p = await s.proc('Launch');
+		const rocket = await s.part('Rocket');
+		const host = await s.step(p.id, 'Host');
+		const op = await s.step(p.id, 'Record', { units: [{ key: 'rocket', label: 'Rocket', partId: rocket.id, required: true }] });
+		const refused = await s.call('POST', `/procedures/${p.id}/steps/${op.id}/move`, { parentId: host.id, index: 0 });
+		expect([refused.status, refused.json.error]).toEqual([422, 'units_on_op']);
+		expect(await s.numbers(p.id)).toEqual([['1', 'Host'], ['2', 'Record']]);
+
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op.id}`, { units: null });
+		await s.ok('POST', `/procedures/${p.id}/steps/${op.id}/move`, { parentId: host.id, index: 0 });
+		expect(await s.numbers(p.id)).toEqual([['1', 'Host'], ['1.1', 'Record']]);
+	});
+
+	test('a sub-step that already has units can be reordered, and its units can be removed', async () => {
+		const s = await setup();
+		const p = await s.proc('Launch');
+		const rocket = await s.part('Rocket');
+		const { op2, a, b } = await s.tree(p.id);
+		const slot = (key: string) => ({ key, label: key, partId: rocket.id, required: true });
+		// An older server let an OP with units move under another OP.
+		s.db.update(procedureStep).set({ units: [slot('one'), slot('two')] }).where(eq(procedureStep.id, a.id)).run();
+		await s.ok('POST', `/procedures/${p.id}/steps/${a.id}/move`, { parentId: a.parentId, index: 1 });
+		expect((await s.draft(p.id)).filter((x) => x.parentId === a.parentId).map((x) => x.id)).toEqual([b.id, a.id]);
+		await s.ok('POST', `/procedures/${p.id}/steps/${a.id}/move`, { parentId: op2.id, index: 0 });
+
+		const url = `/procedures/${p.id}/steps/${a.id}`;
+		const added = await s.call('PATCH', url, { units: [slot('one'), slot('three')] });
+		expect([added.status, added.json.error]).toEqual([422, 'units_on_op']);
+		expect((await s.ok('PATCH', url, { units: [slot('two')] })).units.map((u: any) => u.key)).toEqual(['two']);
+		expect((await s.ok('PATCH', url, { units: [] })).units).toEqual([]);
 	});
 
 	test('promoting a sub-step makes it an OP', async () => {

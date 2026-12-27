@@ -530,7 +530,7 @@ const steps = {
 		method: 'POST',
 		path: '/procedures/:id/steps/:stepId/move',
 		summary:
-			'Move a step to an index among the children of parentId (null: among the OPs). An OP with sub-steps stays top-level. Moving an OP under another OP drops its op dependencies.',
+			'Move a step to an index among the children of parentId (null: among the OPs). An OP with sub-steps or unit slots stays top-level. Moving an OP under another OP drops its op dependencies.',
 		input: z.object({
 			id: zId,
 			stepId: zId,
