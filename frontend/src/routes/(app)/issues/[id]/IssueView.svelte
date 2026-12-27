@@ -231,6 +231,13 @@
 	);
 	/** A wider scope stops holding the step itself, so on a hold anchored to a step it takes the gate. */
 	const canWiden = $derived(!boundaryHolds || issue.canDisposition);
+	/** A hold and a step anchor both belong to the work order, so the issue stays on it. */
+	const canDetach = $derived(
+		editObservation &&
+			!issue.isBlocking &&
+			issue.raisedStepId === null &&
+			issue.containmentStepId === null
+	);
 
 	async function setBoundary(e: Event & { currentTarget: HTMLSelectElement }) {
 		const select = e.currentTarget;
@@ -1069,7 +1076,7 @@
 									? ` OP ${issue.raisedStepLabel}`
 									: ''}</a
 							>
-							{#if editObservation}
+							{#if canDetach}
 								<button
 									type="button"
 									class="ml-auto font-mono text-xs tracking-wider text-info uppercase hover:underline"
