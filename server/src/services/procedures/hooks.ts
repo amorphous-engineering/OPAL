@@ -4,7 +4,7 @@
  * of the platform, workcenter workload, and undo for the simple writes.
  */
 import { conflict } from '@opal/shared';
-import { eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { eq, isNotNull, ne, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import {
 	kitItem,
@@ -21,7 +21,6 @@ import { evidenceFrozen, registerOwnerGuard } from '../platform/attachments.ts';
 import { registerEntity, registerReversible, registerSearchable, revertRows } from '../platform/index.ts';
 import type { AuditRow } from '../platform/undo.ts';
 import { draftRow } from './draft.ts';
-import { requireUnnamed } from './index.ts';
 import { documentOrder, numbering } from './tree.ts';
 
 registerPartReference({
@@ -151,10 +150,7 @@ function requireNeverPublished(ctx: Ctx, rows: AuditRow[]) {
 	}
 }
 registerReversible('procedures.create', {
-	authorize: (ctx, rows) => {
-		requireNeverPublished(ctx, rows);
-		for (const p of ctx.db.select().from(procedure).where(inArray(procedure.id, rows.map((r) => r.entityId))).all()) requireUnnamed(ctx.db, p);
-	},
+	authorize: requireNeverPublished,
 	revert: (ctx, rows) => revertRows(ctx, rows, { procedure })
 });
 registerReversible('procedures.update', {

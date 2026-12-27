@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
 import { now } from '@opal/shared';
-import { auditLog, dataset, procedure, project } from '../../src/db/schema/index.ts';
+import { auditLog, procedure, project } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 describe('procedure records', () => {
@@ -126,15 +126,6 @@ describe('procedure records', () => {
 		const bySet = (await s.call('DELETE', `/procedures/${q.id}`)).json.message;
 		expect(bySet).toContain('dataset Leak rates is archived');
 		expect(bySet).not.toContain('Remove the link');
-	});
-
-	test('the create of a draft that a dataset names cannot be undone', async () => {
-		const s = await setup();
-		await s.ok('POST', '/procedures', { projectId: s.proj.id, name: 'Named' });
-		const p = s.db.select().from(procedure).get()!;
-		s.db.insert(dataset).values({ projectId: s.proj.id, name: 'Leak rates', schema: { fields: [] }, procedureId: p.id, createdAt: now(), updatedAt: now() }).run();
-		const r = await s.call('POST', '/undo/last');
-		expect([r.status, r.json.error]).toEqual([409, 'procedure_in_use']);
 	});
 
 	test('update changes name, description and type', async () => {

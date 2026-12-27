@@ -253,7 +253,7 @@ export function reinstateProcedure(ctx: Ctx, id: number, reason: string): Proced
 }
 
 /** Refuse to remove a draft that another record names: an issue as its corrective action, a dataset as its source. */
-export function requireUnnamed(db: Db, row: ProcedureRow): void {
+function requireUnnamed(db: Db, row: ProcedureRow): void {
 	const names = [
 		...db.select({ n: issue.issueNumber, status: issue.status }).from(issue).where(eq(issue.correctiveProcedureId, row.id)).all()
 			.map((i) => ({ n: i.n, final: i.status === 'void' ? 'void' : null })),
