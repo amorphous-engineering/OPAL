@@ -33,7 +33,17 @@ const isUserField = (f: string) =>
 	f === 'userId' || f === 'assignedToId' || f === 'ownerId' || f === 'actorId' || f.endsWith('ById');
 
 /** Columns stored as integers scaled by QTY_SCALE; the log shows them as decimals. */ // added by QA
-const SCALED = new Set(['reorderPoint', 'quantity', 'qty', 'qtyOrdered', 'unitCost', 'amount']);
+const SCALED = new Set([
+	'reorderPoint',
+	'quantity',
+	'qty',
+	'qtyOrdered',
+	'qtyCancelled',
+	'unitCost',
+	'amount',
+	'minValue',
+	'maxValue'
+]);
 const scaled = (k: string, v: unknown) =>
 	SCALED.has(k) && typeof v === 'number' ? formatQty(v as Qty) : v;
 
