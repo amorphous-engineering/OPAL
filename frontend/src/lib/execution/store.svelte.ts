@@ -141,10 +141,12 @@ export class ExecutionStore implements DocController {
 		this.stopped = false;
 		await this.refresh();
 		this.loading = false;
-		if (this.error) return;
+		// The person may have left while it loaded; nothing would stop what starts below.
+		if (this.stopped || this.error) return;
 		// The first poll sets the baseline signature. Take it now, so a hold raised in the first
 		// seconds (from another tab, say) reads as a change and not as where the page started.
 		await this.pollNow();
+		if (this.stopped) return;
 		void this.loadComments();
 		opal.execution.join({ id: this.id }).catch(() => {});
 		this.pollTimer = setInterval(() => {
