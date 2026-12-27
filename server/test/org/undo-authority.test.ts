@@ -44,4 +44,19 @@ describe('undo does not reach authority, identity or stamped records', () => {
 		expect((await call(boss, 'DELETE', `/workcenters/${made.json.id}`)).status).toBe(200);
 		expect((await call(boss, 'GET', '/undo/last')).json.canUndo).toBe(false);
 	});
+
+	test('a workcenter deactivated or activated through an update is the same stamp', async () => {
+		const { call, makeUser } = await setup();
+		const boss = makeUser('boss', { admin: true });
+		const made = await call(boss, 'POST', '/workcenters', { code: 'WC-U', name: 'Bench' });
+		for (const isActive of [false, true]) {
+			expect((await call(boss, 'PATCH', `/workcenters/${made.json.id}`, { isActive })).status).toBe(200);
+			expect((await call(boss, 'GET', '/undo/last')).json.canUndo).toBe(false);
+			expect((await call(boss, 'POST', '/undo/last')).status).toBe(409);
+			expect((await call(boss, 'GET', `/workcenters/${made.json.id}`)).json.isActive).toBe(isActive);
+		}
+		// The name stays directory data.
+		await call(boss, 'PATCH', `/workcenters/${made.json.id}`, { name: 'Bench 2' });
+		expect((await call(boss, 'GET', '/undo/last')).json.canUndo).toBe(true);
+	});
 });
