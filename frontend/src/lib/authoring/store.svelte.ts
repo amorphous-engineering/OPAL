@@ -882,14 +882,20 @@ export class AuthorStore implements DocController {
 		});
 		if (!ok) return;
 		const neighbour = this.neighbourOf(step);
-		this.pending.delete(step.order);
 		const job = this.jobs.get(`step:${step.order}`);
-		if (job) this.dropJob(job);
+		if (job) {
+			this.dropJob(job);
+			await job.chain;
+		}
+		const unsent = this.pending.get(step.order);
+		this.pending.delete(step.order);
 		const done = await this.structure(async () => {
 			await opal.procedures.steps.remove({ id: this.procedureId, stepId: step.order });
 			return true;
 		});
 		if (done) this.focusedOrder = neighbour;
+		// Not deleted: what was typed in it comes back, under anything newer.
+		else if (unsent) this.edit(step, { ...unsent, ...this.pending.get(step.order) });
 	};
 
 	duplicate = async (step: DocStep) => {
