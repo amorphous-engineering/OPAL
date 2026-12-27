@@ -269,11 +269,15 @@
 					{#if col.key === 'issueNumber'}
 						<span class="text-info">{r.issueNumber}</span>
 					{:else if col.key === 'ticketState'}
-						<State
-							value={r.ticketState}
-							label={ticketLabel(r.ticketState)}
-							tone={ticketTone(r.ticketState)}
-						/>
+						{#if r.status === 'void'}
+							<State value="void" label="VOID" tone="muted" />
+						{:else}
+							<State
+								value={r.ticketState}
+								label={ticketLabel(r.ticketState)}
+								tone={ticketTone(r.ticketState)}
+							/>
+						{/if}
 					{:else}{r.title}{/if}
 				{/snippet}
 			</DataTable>
