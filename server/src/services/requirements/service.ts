@@ -456,6 +456,8 @@ export const cancel = (ctx: Ctx, id: number, reason: string) =>
 /** Clear staleness without an edit. Works on baselined rows: staleness is metadata. */
 export function reaffirm(ctx: Ctx, id: number): Requirement {
 	const r = load(ctx, id);
+	if (!(LIVE as readonly string[]).includes(r.lifecycleState))
+		throw conflict('requirement_state', `${r.reqNumber} rev ${r.revision} is ${r.lifecycleState} and cannot be re-affirmed`);
 	if (!r.stale) throw conflict('not_stale', 'Requirement is not stale');
 	return one(ctx, writeUpdate(ctx, requirement, id, { stale: false }));
 }

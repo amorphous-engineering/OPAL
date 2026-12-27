@@ -356,6 +356,21 @@ describe('staleness', () => {
 		expect((await call('POST', `/requirements/${child.id}/reaffirm`)).body.stale).toBe(false);
 	});
 
+	test('reaffirm is refused on superseded and cancelled rows', async () => {
+		const { call, child, baseline } = await staleChild();
+		await baseline(child.id);
+		const next = (await call('POST', `/requirements/${child.id}/revise`)).body;
+		await baseline(next.id);
+		const refused = await call('POST', `/requirements/${child.id}/reaffirm`);
+		expect(refused.status).toBe(409);
+		expect(refused.body.error).toBe('requirement_state');
+		expect((await call('GET', `/requirements/${child.id}`)).body).toMatchObject({ lifecycleState: 'superseded', stale: true });
+
+		const other = await staleChild();
+		await other.call('POST', `/requirements/${other.child.id}/cancel`, { reason: 'dropped' });
+		expect((await other.call('POST', `/requirements/${other.child.id}/reaffirm`)).body.error).toBe('requirement_state');
+	});
+
 	test('the flag shows in the tree, the dossier and the summary until cleared', async () => {
 		const { call, child } = await staleChild();
 		const tree = (await call('GET', '/requirements/tree')).body;
