@@ -444,12 +444,11 @@ const HISTORY_FIELDS = [
 	'disposition',
 	'condition',
 	'departure',
-	'assetPartId',
-	'assetText',
+	'asset',
 	'consequence',
 	'ownerId'
 ] as const;
-const HISTORY_LABEL: Record<string, string> = { ownerId: 'owner', assetPartId: 'asset', assetText: 'asset' };
+const HISTORY_LABEL: Record<string, string> = { ownerId: 'owner' };
 /** Operations whose reason is kept in `dispositionNote`; History shows it beside the change. */
 const NOTED_OPS = new Set(['risks.setDisposition', 'risks.withdrawAcceptance', 'risks.correct']);
 
@@ -492,6 +491,15 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 					.map((p) => [p.id, p.pn] as const)
 			: []
 	);
+	// Two columns name one asset, so a move from one to the other is one change.
+	const stored = (row: Record<string, unknown>, f: (typeof HISTORY_FIELDS)[number]) =>
+		(f === 'asset' ? (row.assetPartId ?? row.assetText) : row[f]) ?? null;
+	const shown = (f: (typeof HISTORY_FIELDS)[number], v: unknown) =>
+		(typeof v === 'number' && f === 'ownerId'
+			? (names.get(v) ?? null)
+			: typeof v === 'number' && f === 'asset'
+				? (partNumbers.get(v) ?? null)
+				: v) as string | number | null;
 	const out: RiskHistoryRow[] = [];
 	for (const e of entries) {
 		if (e.action === 'delete') continue;
@@ -499,19 +507,13 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 		const after = obj(e.after);
 		const changes: RiskHistoryRow['changes'] = [];
 		for (const f of HISTORY_FIELDS) {
-			const from = e.action === 'create' ? null : (before[f] ?? null);
-			const to = after[f] ?? null;
+			const from = e.action === 'create' ? null : stored(before, f);
+			const to = stored(after, f);
 			if (from === to) continue;
-			const named = (v: unknown) =>
-				f === 'ownerId'
-					? (names.get(v as number) ?? null)
-					: f === 'assetPartId'
-						? (partNumbers.get(v as number) ?? null)
-						: v;
 			changes.push({
 				field: HISTORY_LABEL[f] ?? f,
-				from: (from === null ? null : named(from)) as string | number | null,
-				to: (to === null ? null : named(to)) as string | number | null
+				from: shown(f, from),
+				to: shown(f, to)
 			});
 		}
 		if (!changes.length) continue;

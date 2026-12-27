@@ -924,6 +924,22 @@ describe('risk history is the trace of a changed posture', () => {
 		expect(h[0].at).toMatch(/Z$/);
 	});
 
+	test('an asset that changes from text to a part, and to another part, is one change', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		const a = t.mkPart('Valve', 'P-1');
+		const b = t.mkPart('Seat', 'P-2');
+		await t.call('PATCH', `/risks/${r.id}`, { assetPartId: a.id });
+		await t.call('PATCH', `/risks/${r.id}`, { assetPartId: b.id });
+		await t.call('PATCH', `/risks/${r.id}`, { assetText: 'schedule' });
+		const h = (await t.call('GET', `/risks/${r.id}/history`)).body;
+		expect(h.slice(0, 3).map((x: any) => x.changes)).toEqual([
+			[{ field: 'asset', from: 'P-2', to: 'schedule' }],
+			[{ field: 'asset', from: 'P-1', to: 'P-2' }],
+			[{ field: 'asset', from: 'test campaign', to: 'P-1' }]
+		]);
+	});
+
 	test('a residual score change is traced', async () => {
 		const t = await setup();
 		const r = await t.mk();
