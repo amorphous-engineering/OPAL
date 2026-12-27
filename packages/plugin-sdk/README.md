@@ -45,7 +45,7 @@ export default definePlugin({
 | `id` | The plugin id. |
 | `api` | The typed OPAL client. It is the same client as in the frontend. |
 | `settings` | The setting values. Secrets are included. |
-| `dataDir` | A folder the plugin owns. |
+| `dataDir` | A folder the plugin owns. OPAL keeps it when the plugin is updated or disabled, and deletes it when the plugin is removed. |
 | `log(...)` | Writes one line to stdout. |
 | `opalUrl` | The base URL of OPAL. |
 

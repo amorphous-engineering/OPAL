@@ -233,7 +233,7 @@
 	async function remove() {
 		const ok = await confirm({
 			title: `Remove ${plugin.name}?`,
-			body: 'The plugin stops. Its token, files, settings and links are deleted. Its user stays, deactivated.',
+			body: 'The plugin stops. Its token, files, stored data, settings and links are deleted. Its user stays, deactivated.',
 			action: 'REMOVE',
 			destructive: true
 		});

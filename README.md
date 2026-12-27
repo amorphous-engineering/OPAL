@@ -129,6 +129,8 @@ The plugin page shows which applies under **Confinement**, from what the server 
 
 Install only plugins you would trust with a login on that machine. Wherever the page says `none`, that is exactly what you are giving them.
 
+Removing a plugin deletes its code, its settings and its folder `plugin-data/<id>`. Disabling or updating it keeps them.
+
 Set `OPAL_PLUGINS=0` to turn plugins off on a server. Nothing starts, and OPAL refuses to preview, install, configure, enable or restart one.
 
 ### Single sign-on (OIDC)

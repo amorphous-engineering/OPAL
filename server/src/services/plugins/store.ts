@@ -13,7 +13,7 @@ export type PluginRow = typeof plugin.$inferSelect;
 /** <data>/plugins: one folder per plugin, one subfolder per installed commit. */
 export const pluginsRoot = () => join(dataDir(), 'plugins');
 export const pluginDir = (key: string, sha: string) => join(pluginsRoot(), key, sha);
-/** State the plugin keeps across updates (OPAL_PLUGIN_DATA). */
+/** State the plugin keeps across updates, until it is removed (OPAL_PLUGIN_DATA). */
 export const pluginDataRoot = () => join(dataDir(), 'plugin-data');
 export const pluginDataDir = (key: string) => join(pluginDataRoot(), key);
 

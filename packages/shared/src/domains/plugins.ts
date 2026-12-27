@@ -320,7 +320,7 @@ export const plugins = {
 		name: 'plugins.remove',
 		method: 'DELETE',
 		path: '/plugins/:id',
-		summary: 'Stop a plugin, revoke its token, delete its files, settings and links. Its user stays, deactivated.',
+		summary: 'Stop a plugin, revoke its token, delete its files, stored data, settings and links. Its user stays, deactivated.',
 		input: zKey,
 		output: zOk,
 		access: 'admin',
