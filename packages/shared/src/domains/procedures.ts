@@ -921,7 +921,7 @@ export const procedures = {
 		name: 'procedures.delete',
 		method: 'DELETE',
 		path: '/procedures/:id',
-		summary: 'Delete a procedure that was never published. A published one becomes obsolete instead.',
+		summary: 'Delete a procedure that was never published. Refused while an issue or a dataset names it. A published one becomes obsolete instead.',
 		input: zProcedureId,
 		output: zOk,
 		access: 'signed-in',

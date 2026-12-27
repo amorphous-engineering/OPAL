@@ -14,6 +14,8 @@ import type { z } from 'zod';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import {
+	dataset,
+	issue,
 	kitItem,
 	part,
 	project,
@@ -247,13 +249,31 @@ export function reinstateProcedure(ctx: Ctx, id: number, reason: string): Proced
 	return presentProcedure(ctx, update(ctx, procedure, id, { status, statusReason: reason.trim() }));
 }
 
-/** A procedure that was never published has nothing that references it: it goes. */
+/** Refuse to remove a draft that another record names: an issue as its corrective action, a dataset as its source. */
+export function requireUnnamed(db: Db, row: ProcedureRow): void {
+	const names = [
+		...db.select({ n: issue.issueNumber, status: issue.status }).from(issue).where(eq(issue.correctiveProcedureId, row.id)).all()
+			.map((i) => ({ n: i.n, final: i.status === 'void' ? 'void' : null })),
+		...db.select({ n: dataset.name, state: dataset.state }).from(dataset).where(eq(dataset.procedureId, row.id)).all()
+			.map((d) => ({ n: `dataset ${d.n}`, final: d.state === 'archived' ? 'archived' : null }))
+	];
+	if (!names.length) return;
+	// A void issue and an archived dataset take no edit, so their link stays.
+	const final = names.filter((x) => x.final);
+	const next = final.length
+		? `${final.map((x) => `${x.n} is ${x.final}`).join(', ')} and keeps its link, so ${row.templateNumber} cannot be deleted`
+		: 'Remove the link there first';
+	throw conflict('procedure_in_use', `${row.templateNumber} is named by ${names.map((x) => x.n).join(', ')}. ${next}`);
+}
+
+/** A procedure that was never published goes, unless another record names it. */
 export function deleteProcedure(ctx: Ctx, id: number): void {
 	const row = procedureRow(ctx.db, id);
 	const published = ctx.db.select({ id: procedureVersion.id }).from(procedureVersion).where(eq(procedureVersion.procedureId, id)).get();
 	if (published) {
 		throw conflict('has_versions', `${row.templateNumber} was published. Mark it obsolete instead of deleting it`);
 	}
+	requireUnnamed(ctx.db, row);
 	const all = stepRows(ctx.db, id);
 	for (const s of all.filter((x) => x.parentStepId === null)) removeStepDeep(ctx, s, all);
 	for (const k of ctx.db.select().from(kitItem).where(eq(kitItem.procedureId, id)).all()) remove(ctx, kitItem, k.id);

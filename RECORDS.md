@@ -113,7 +113,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 - Opening a template never opens an editor. Row tools (move, duplicate, delete) exist only in edit mode.
 - Publishing an obsolete template is refused. Reinstating is a separate, deliberate act.
-- Delete is offered only while no version exists.
+- Delete is offered only while no version exists. It is refused while an issue or a dataset names the template.
 
 ## Requirement
 

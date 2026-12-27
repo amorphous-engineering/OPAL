@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
 import { now } from '@opal/shared';
-import { auditLog, procedure, project } from '../../src/db/schema/index.ts';
+import { auditLog, dataset, procedure, project } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 describe('procedure records', () => {
@@ -77,6 +77,55 @@ describe('procedure records', () => {
 		expect(s.db.select().from(procedure).where(eq(procedure.id, p.id)).all()).toHaveLength(0);
 		const deleted = s.db.select().from(auditLog).where(eq(auditLog.entity, 'procedure')).all().filter((r) => r.action === 'delete');
 		expect(deleted).toHaveLength(1);
+	});
+
+	test('a draft that an issue or a dataset names cannot be deleted, and the refusal names the record', async () => {
+		const s = await setup();
+		const p = await s.proc('Named');
+		await s.step(p.id, 'Only');
+		const issue = await s.ok('POST', '/issues', { projectId: s.proj.id, title: 'Loose bracket' });
+		await s.ok('PATCH', `/issues/${issue.id}`, { correctiveProcedureId: p.id });
+		const byIssue = await s.call('DELETE', `/procedures/${p.id}`);
+		expect([byIssue.status, byIssue.json.error]).toEqual([409, 'procedure_in_use']);
+		expect(byIssue.json.message).toContain(issue.issueNumber);
+
+		await s.ok('PATCH', `/issues/${issue.id}`, { correctiveProcedureId: null });
+		const set = await s.ok('POST', '/datasets', { projectId: s.proj.id, name: 'Leak rates', schema: { fields: [] }, procedureId: p.id });
+		const bySet = await s.call('DELETE', `/procedures/${p.id}`);
+		expect([bySet.status, bySet.json.error]).toEqual([409, 'procedure_in_use']);
+		expect(bySet.json.message).toContain('Leak rates');
+		expect(await s.draft(p.id)).toHaveLength(1);
+
+		await s.ok('PATCH', `/datasets/${set.id}`, { procedureId: null });
+		await s.ok('DELETE', `/procedures/${p.id}`);
+	});
+
+	test('the refusal asks for no edit that a void issue or an archived dataset cannot take', async () => {
+		const s = await setup();
+		const p = await s.proc('Named');
+		const issue = await s.ok('POST', '/issues', { projectId: s.proj.id, title: 'Loose bracket' });
+		await s.ok('PATCH', `/issues/${issue.id}`, { correctiveProcedureId: p.id });
+		expect((await s.call('DELETE', `/procedures/${p.id}`)).json.message).toContain('Remove the link there first');
+		await s.ok('POST', `/issues/${issue.id}/void`, { reason: 'Raised twice' });
+		const byIssue = (await s.call('DELETE', `/procedures/${p.id}`)).json.message;
+		expect(byIssue).toContain(`${issue.issueNumber} is void`);
+		expect(byIssue).not.toContain('Remove the link');
+
+		const q = await s.proc('Source');
+		const set = await s.ok('POST', '/datasets', { projectId: s.proj.id, name: 'Leak rates', schema: { fields: [] }, procedureId: q.id });
+		await s.ok('POST', `/datasets/${set.id}/archive`);
+		const bySet = (await s.call('DELETE', `/procedures/${q.id}`)).json.message;
+		expect(bySet).toContain('dataset Leak rates is archived');
+		expect(bySet).not.toContain('Remove the link');
+	});
+
+	test('the create of a draft that a dataset names cannot be undone', async () => {
+		const s = await setup();
+		await s.ok('POST', '/procedures', { projectId: s.proj.id, name: 'Named' });
+		const p = s.db.select().from(procedure).get()!;
+		s.db.insert(dataset).values({ projectId: s.proj.id, name: 'Leak rates', schema: { fields: [] }, procedureId: p.id, createdAt: now(), updatedAt: now() }).run();
+		const r = await s.call('POST', '/undo/last');
+		expect([r.status, r.json.error]).toEqual([409, 'procedure_in_use']);
 	});
 
 	test('update changes name, description and type', async () => {
