@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { invalidate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, opal } from '#lib/api.js';
@@ -67,6 +67,9 @@
 	const type = $derived(issue.issueType);
 
 	const refresh = () => invalidate('issue:detail');
+
+	let gone = false;
+	onDestroy(() => (gone = true));
 
 	type Patch = Omit<Parameters<typeof opal.issues.update>[0], 'id'>;
 
@@ -208,6 +211,8 @@
 			toastError(err);
 			return;
 		}
+		// The person can leave during the load. The question was about this issue only.
+		if (gone) return;
 		const note = await askReason({
 			title: `Narrow containment to ${CONTAINMENT_OPTION[next]}`,
 			body: after.length
@@ -330,6 +335,8 @@
 		try {
 			if (!askNoRedline) {
 				const holds = await opal.issues.holding({ id: issue.id });
+				// The person can leave during the load, as in narrowTo.
+				if (gone) return;
 				const drafts = issue.redlineOps.filter((r) => !r.released).map((r) => r.label);
 				const ok = await confirm({
 					title: `Sign disposition of ${issue.issueNumber}`,
