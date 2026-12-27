@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { CustomFieldDef } from '@opal/shared';
-import { buildMetadata, metaValues } from '../src/lib/components/parts/metadata.ts';
+import { buildMetadata, metaValues, withChanges } from '../src/lib/components/parts/metadata.ts';
 
 const field = (key: string, more: Partial<CustomFieldDef> = {}): CustomFieldDef => ({
 	key,
@@ -36,5 +36,15 @@ describe('a yes/no custom field', () => {
 		const v = metaValues([rohs], { rohs: true });
 		v.bool.rohs = false;
 		expect(buildMetadata([rohs], v, { rohs: true })).toEqual({ rohs: false });
+	});
+});
+
+test('a change to one custom field leaves the others as they are now', () => {
+	const fields = [field('finish'), field('drawingRev'), field('rohs', { type: 'boolean' })];
+	const now = { drawingRev: 'C', rohs: true, cage: '1ABC2' };
+	const changes = { text: { finish: 'anodized' }, bool: {} };
+	expect(buildMetadata(fields, withChanges(metaValues(fields, now), changes), now)).toEqual({
+		finish: 'anodized',
+		...now
 	});
 });

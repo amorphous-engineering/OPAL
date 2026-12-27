@@ -8,6 +8,19 @@ export interface MetaValues {
 	extra: string;
 }
 
+/** What a person changed, and nothing else, so it can go over values that changed meanwhile. */
+export interface MetaChanges {
+	text: Record<string, string>;
+	bool: Record<string, boolean>;
+	extra?: string;
+}
+
+export const withChanges = (v: MetaValues, c: MetaChanges): MetaValues => ({
+	text: { ...v.text, ...c.text },
+	bool: { ...v.bool, ...c.bool },
+	extra: c.extra ?? v.extra
+});
+
 /** Controls' values for `meta`; a missing key falls back to `fallback(field)` (the default on create). */
 export function metaValues(
 	fields: CustomFieldDef[],
