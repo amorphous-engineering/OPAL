@@ -742,7 +742,7 @@ export const requirements = {
 		method: 'POST',
 		path: '/requirements/allocations/:id/verify',
 		summary:
-			'Record verification of a part-requirement link, by the signed-in person, now. A person\'s act. Refused on a link already verified, or once the requirement is superseded or cancelled.',
+			'Record verification of a part-requirement link, by the signed-in person, now. A person\'s act. Refused unless the requirement is baselined, and on a link already verified.',
 		input: z.object({ id: zId, notes: text }),
 		output: zRequirementPartRequirement,
 		access: 'signed-in',

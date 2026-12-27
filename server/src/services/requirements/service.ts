@@ -648,8 +648,11 @@ export function updateLink(
 
 export function verifyLink(ctx: Ctx, input: { id: number; notes?: string | null }): PartLink {
 	const row = loadLink(ctx, input.id);
-	requireLive(ctx, row.requirementId);
+	const req = requireLive(ctx, row.requirementId);
 	requirePerson(ctx);
+	// The text of a draft can still change under the verification.
+	if (req.lifecycleState !== 'baselined')
+		throw conflict('requirement_state', `${req.reqNumber} rev ${req.revision} is ${req.lifecycleState}: baseline it before you verify a part against it`);
 	// A second verify would replace who and when.
 	if (row.status === 'verified') throw conflict('already_verified', 'This link is already verified');
 	writeUpdate(ctx, partRequirement, row.id, {

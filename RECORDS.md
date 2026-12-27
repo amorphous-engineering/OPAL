@@ -128,6 +128,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - A draft of the next revision changes nothing. The baseline in force keeps its allocations and children until the draft baselines. The draft page shows those allocations read-only, marked with the revision they stand on.
 - When a revision baselines, the superseded revision's allocations stay as they stand, verifications included. Each part gets a new open allocation on the new revision with the same notes, and a person verifies it again. The new allocation shows how the part closed on the prior revision. An allocation marked not applicable does not carry.
 - When a revision baselines, live children move to it and show STALE until someone edits or re-affirms them. Superseded and cancelled children keep the parent they had.
+- A verification is recorded only against baselined text. A draft can still change, so its allocations offer no VERIFIED.
 - A verification stays until someone takes it back with WITHDRAW VERIFICATION (a person, reason required). The allocation shows who verified, who withdrew, when and why.
 - A verified allocation cannot be removed, nor can one with a withdrawn verification. Mark it not applicable.
 - The notes of a verified allocation stay as verified. Withdraw the verification to change them.

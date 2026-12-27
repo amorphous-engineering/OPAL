@@ -678,7 +678,9 @@
 								aria-label={`Verification of ${a.partName}`}
 							>
 								<NativeSelectOption value="open">OPEN</NativeSelectOption>
-								<NativeSelectOption value="verified">VERIFIED</NativeSelectOption>
+								{#if baselined || a.status === 'verified'}
+									<NativeSelectOption value="verified">VERIFIED</NativeSelectOption>
+								{/if}
 								<NativeSelectOption value="waived">WAIVED</NativeSelectOption>
 								<NativeSelectOption value="not_applicable">NOT APPLICABLE</NativeSelectOption>
 							</NativeSelect>

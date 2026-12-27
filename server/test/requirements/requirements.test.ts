@@ -585,10 +585,11 @@ describe('part links', () => {
 	});
 
 	test('verify stamps the caller and the time; status updates; unassign removes an unverified link', async () => {
-		const { req, call, mkPart, admin } = await setup();
+		const { req, call, mkPart, admin, baseline } = await setup();
 		const r = await req();
 		const p = mkPart('Bracket', 'P-1');
 		const link = (await call('POST', `/requirements/parts/${p.id}`, { reqNumber: r.reqNumber })).body;
+		await baseline(r.id);
 		const v = (await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'tested' })).body;
 		expect(v).toMatchObject({ status: 'verified', notes: 'tested', verifiedBy: { id: admin.id } });
 		expect(v.verifiedAt).toBeTruthy();
@@ -608,8 +609,8 @@ describe('part links', () => {
 		const r = await req();
 		const p = mkPart('Bracket', 'P-1');
 		const link = (await call('POST', `/requirements/parts/${p.id}`, { reqNumber: r.reqNumber })).body;
-		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
 		await baseline(r.id);
+		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
 		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('verified');
 		const rev2 = (await call('POST', `/requirements/${r.id}/revise`)).body;
 		const d = (await call('GET', `/requirements/${rev2.id}/dossier`)).body;
@@ -622,8 +623,9 @@ describe('part links', () => {
 	});
 
 	test('the roll-up reads unallocated, partial, not applicable and verified', async () => {
-		const { req, call, mkPart } = await setup();
+		const { req, call, mkPart, baseline } = await setup();
 		const r = await req();
+		await baseline(r.id);
 		const verification = async () => (await call('GET', `/requirements/${r.id}/dossier`)).body.verification;
 		expect(await verification()).toBe('unallocated');
 		const a = (await call('POST', `/requirements/parts/${mkPart('A', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
@@ -666,14 +668,29 @@ describe('withdrawing a verification', () => {
 		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('verified');
 	});
 
-	test('the same holds on a draft requirement', async () => {
-		const { req, call, mkPart, as, admin } = await setup();
+	test('a draft takes no verification, because its text can still change', async () => {
+		const { req, call, mkPart, baseline } = await setup();
 		const r = await req();
 		const link = (await call('POST', `/requirements/parts/${mkPart('B', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
-		await call('POST', `/requirements/allocations/${link.id}/verify`, {});
+		const refused = await call('POST', `/requirements/allocations/${link.id}/verify`, { notes: 'held 20 bar' });
+		expect(refused.status).toBe(409);
+		expect(refused.body.error).toBe('requirement_state');
+		await call('PATCH', `/requirements/${r.id}`, { statement: 'The engine shall sustain a chamber pressure of 90 bar ± 1 bar.' });
+		await baseline(r.id);
+		expect((await call('GET', `/requirements/${r.id}/dossier`)).body.verification).toBe('open');
+		expect((await call('POST', `/requirements/allocations/${link.id}/verify`, {})).status).toBe(200);
+	});
+
+	test('the same holds for a verification that an older database has on a draft', async () => {
+		const { req, call, mkPart, as, admin, db } = await setup();
+		const r = await req();
+		const link = (await call('POST', `/requirements/parts/${mkPart('B', 'P-1').id}`, { reqNumber: r.reqNumber })).body;
+		db.update(partRequirement).set({ status: 'verified', verifiedAt: iso(-1), verifiedById: admin.id }).where(eq(partRequirement.id, link.id)).run();
 		as(token(admin));
 		expect((await call('PATCH', `/requirements/allocations/${link.id}`, { status: 'open' })).status).toBe(409);
 		expect((await call('POST', `/requirements/allocations/${link.id}/withdraw-verification`, { reason: 'x' })).status).toBe(403);
+		as(admin);
+		expect((await call('POST', `/requirements/allocations/${link.id}/withdraw-verification`, { reason: 'x' })).status).toBe(200);
 	});
 
 	test('the notes of a verified link stay as verified, for a person and a token, until the verification is withdrawn', async () => {
