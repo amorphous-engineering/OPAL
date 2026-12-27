@@ -544,6 +544,22 @@ describe('oidc routes', () => {
 		expect((await whoAmI(h, res)).username).toBe('carol');
 	});
 
+	test('a person whose account is linked to another identity is told so on the sign-in page, and nothing changes', async () => {
+		const h = await harness();
+		configureOidc(h, p);
+		makeUser(h, { username: 'dana', email: 'Dana@example.test', oidcIssuer: 'https://old.example.test', oidcSubject: 'old-sub' });
+		const before = h.db.select().from(user).all();
+		for (const claims of [{ email_verified: true }, {}]) {
+			const res = await callbackAs(h, { sub: 'new-sub', email: 'dana@example.test', ...claims });
+			expect(res.status).toBe(302);
+			const to = new URL(res.headers.get('location')!, 'http://opal.test');
+			expect(to.pathname).toBe('/login');
+			expect(to.searchParams.get('error')).toContain('linked to another single sign-on identity');
+			expect(cookieOf(res, 'opal_session')).toBe('');
+		}
+		expect(h.db.select().from(user).all()).toEqual(before);
+	});
+
 	test('the full round trip signs the user in and honours next', async () => {
 		const h = await harness();
 		configureOidc(h, p);
