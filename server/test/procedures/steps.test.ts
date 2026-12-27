@@ -267,6 +267,27 @@ describe('step tree', () => {
 		expect(st.dataSchema).toBeNull();
 	});
 
+	test('an OP holds data fields or steps, not both', async () => {
+		const s = await setup();
+		const p = await s.proc('Data on an OP');
+		const dataSchema = { fields: [{ name: 'torque', type: 'number', required: true }] };
+		const op = await s.step(p.id, 'Torque', { dataSchema });
+		const host = await s.step(p.id, 'Host');
+		const sub = await s.step(p.id, 'Sub', { parentId: host.id });
+		const refusals = [
+			await s.call('POST', `/procedures/${p.id}/steps`, { title: 'New', parentId: op.id }),
+			await s.call('POST', `/procedures/${p.id}/steps/${sub.id}/move`, { parentId: op.id, index: 0 }),
+			await s.call('PATCH', `/procedures/${p.id}/steps/${host.id}`, { dataSchema })
+		];
+		expect(refusals.map((r) => [r.status, r.json.error])).toEqual(refusals.map(() => [422, 'op_has_data']));
+		expect(refusals[0]!.json.message).toContain('OP 1');
+		expect(refusals[2]!.json.message).toContain('OP 2');
+		expect(await s.numbers(p.id)).toEqual([['1', 'Torque'], ['2', 'Host'], ['2.1', 'Sub']]);
+
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op.id}`, { dataSchema: null });
+		await s.step(p.id, 'New', { parentId: op.id, dataSchema });
+	});
+
 	test('photo fields keep their single or multiple flag', async () => {
 		const s = await fx();
 		const schema = { fields: [{ name: 'w', label: 'Witness', type: 'photo', required: true, multiple: false }, { name: 'd', type: 'photo', multiple: true }] };

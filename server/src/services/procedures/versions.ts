@@ -86,6 +86,10 @@ export function publish(ctx: Ctx, procedureId: number, changeNote?: string | nul
 	}
 	const snapshot = buildSnapshot(ctx, procedureId);
 	checkSnapshotUnits(snapshot);
+	const mixed = snapshot.steps.find((op) => op.dataSchema?.fields.length && snapshot.steps.some((x) => x.parentId === op.id));
+	if (mixed) {
+		throw conflict('op_has_data', `OP ${mixed.number} has data fields, and an OP with steps records no data. Move the data fields to a step`);
+	}
 	// Publishing is the commitment: the kit and outputs must not hold draft parts.
 	ensurePartsActive(ctx, snapshotPartIds(snapshot), `publish of procedure ${proc.templateNumber}`);
 	const last = ctx.db

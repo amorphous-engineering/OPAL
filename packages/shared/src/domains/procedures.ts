@@ -402,6 +402,7 @@ export type VersionDiff = z.infer<typeof zVersionDiff>;
 /** Fields an author sets on a step. `null` clears a nullable field; absent leaves it alone. */
 const stepFields = {
 	instructions: z.string().max(MAX_MARKDOWN).nullable().optional(),
+	/** Not on an OP with sub-steps: its steps record the data. */
 	dataSchema: zProcedureDataSchema.nullable().optional(),
 	estimatedDurationMinutes: z.number().int().min(1).nullable().optional(),
 	/** Replace the slots. Null resets to the default (a leaf: Primary buyoff; an OP with sub-steps: none). */
@@ -790,7 +791,7 @@ const versions = {
 		method: 'POST',
 		path: '/procedures/:id/publish',
 		summary:
-			'Freeze the draft as a new immutable version and release the procedure. Refused with no steps, when the kit or outputs hold draft parts, and on an obsolete procedure. Needs a person: an agent prepares the draft, a person publishes it.',
+			'Freeze the draft as a new immutable version and release the procedure. Refused with no steps, with data fields on an OP that has sub-steps, when the kit or outputs hold draft parts, and on an obsolete procedure. Needs a person: an agent prepares the draft, a person publishes it.',
 		input: z.object({ id: zId, changeNote: z.string().max(2000).nullable().optional() }),
 		output: zProcedureVersion,
 		access: 'signed-in',

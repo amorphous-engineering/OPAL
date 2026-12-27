@@ -37,6 +37,7 @@ import {
 	childrenMap,
 	layoutAll,
 	normalize,
+	numbering,
 	place,
 	siblingsOf,
 	type TreeNode
@@ -77,6 +78,16 @@ export function checkDataFields(next: DataFields | null | undefined, prev: DataF
 			throw invalid('invalid_input', `${f.name}: a spec replaces min and max; set one or the other`, { [`${f.name}.spec`]: 'Use a spec or min/max, not both' });
 		}
 	}
+}
+
+/**
+ * An OP with sub-steps completes when they do, so nobody is at the OP to record a value there.
+ * Refuse the edit that would put data fields and sub-steps on one OP.
+ */
+function checkOpTakesSteps(rows: StepRow[], parent: StepRow): void {
+	if (!parent.dataSchema?.fields.length || rows.some((r) => r.parentStepId === parent.id)) return;
+	const op = `OP ${numbering(rows).get(parent.id)!.number}`;
+	throw invalid('op_has_data', `${op} has data fields, and an OP with steps records no data. Remove the data fields from ${op} first`);
 }
 
 /** A data schema with no fields is no schema. */
@@ -126,6 +137,7 @@ export function addStep(ctx: Ctx, input: AddInput): ProcedureStep {
 		const parent = byId.get(input.parentId);
 		if (!parent) throw notFound('Parent step');
 		if (parent.parentStepId !== null) throw invalid('nesting_too_deep', 'Sub-steps cannot hold sub-steps');
+		checkOpTakesSteps(rows, parent);
 		parentId = parent.id;
 	}
 	let after: StepRow | undefined;
@@ -199,6 +211,11 @@ export function updateStep(ctx: Ctx, input: UpdateInput): ProcedureStep {
 	if (input.title !== undefined) patch.title = input.title;
 	if (input.instructions !== undefined) patch.instructions = input.instructions;
 	if (input.dataSchema) checkDataFields(input.dataSchema, step.dataSchema);
+	if (hasChildren && input.dataSchema?.fields.length && !step.dataSchema?.fields.length) {
+		throw invalid('op_has_data', `OP ${numbering(rows).get(step.id)!.number} has steps, and an OP with steps records no data. Add the data fields to a step`, {
+			dataSchema: 'Not on an OP with steps'
+		});
+	}
 	if (input.dataSchema !== undefined) patch.dataSchema = normalizeSchema(input.dataSchema);
 	if (input.estimatedDurationMinutes !== undefined) patch.estimatedDurationMinutes = input.estimatedDurationMinutes;
 	if (input.performer !== undefined) patch.performer = canonicalRoleName(ctx.db, input.performer, proc.projectId);
@@ -365,6 +382,7 @@ export function moveStep(
 		if (step.parentStepId === null && step.units?.length) {
 			throw invalid('units_on_op', 'An OP that names units stays top-level. Remove its units first', { units: 'OPs only' });
 		}
+		checkOpTakesSteps(rows, parent);
 	}
 	if (step.parentStepId === null && input.parentId !== null) {
 		// Demoted to a sub-step: it no longer gates or is gated.

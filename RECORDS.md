@@ -112,6 +112,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 | Version | What exactly did this version say? | START EXECUTION if current | Print, compare | | RESTORE TO DRAFT |
 
 - Opening a template never opens an editor. Row tools (move, duplicate, delete) exist only in edit mode.
+- An OP holds data fields or steps, not both: with steps, the data is recorded on them. The editor refuses the second one, and PUBLISH refuses an older draft that has both.
 - Publishing an obsolete template is refused. Reinstating is a separate, deliberate act.
 - Delete is offered only while no version exists. It is refused while an issue or a dataset names the template.
 

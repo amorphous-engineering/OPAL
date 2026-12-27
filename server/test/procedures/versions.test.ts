@@ -69,6 +69,22 @@ describe('publishing', () => {
 		expect(r.json.message).toContain('1.1');
 	});
 
+	test('a draft with data fields on an OP that has steps cannot be published until they are removed', async () => {
+		const s = await setup();
+		const p = await s.proc('Data on an OP');
+		const { op1 } = await s.tree(p.id);
+		// An older server let an OP with data fields get steps.
+		const field = (name: string) => ({ name, type: 'text' as const });
+		s.db.update(procedureStep).set({ dataSchema: { fields: [field('a'), field('b')] } }).where(eq(procedureStep.id, op1.id)).run();
+		const r = await s.call('POST', `/procedures/${p.id}/publish`, {});
+		expect([r.status, r.json.error]).toEqual([409, 'op_has_data']);
+		expect(r.json.message).toContain('OP 1');
+		// The editor removes one field at a time.
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op1.id}`, { dataSchema: { fields: [field('b')] } });
+		await s.ok('PATCH', `/procedures/${p.id}/steps/${op1.id}`, { dataSchema: null });
+		await s.ok('POST', `/procedures/${p.id}/publish`, {});
+	});
+
 	test('the snapshot matches the shared schema and holds everything execution needs', async () => {
 		const s = await setup();
 		const p = await s.proc('Full', { description: 'desc', procedureType: 'build' });
