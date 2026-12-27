@@ -113,9 +113,11 @@ function matchIds(db: Db, s: Searchable, q: string, limit: number): number[] | n
 	// A quoted phrase matches as a literal substring under the trigram tokenizer.
 	const phrase = `"${q.replaceAll('"', '""')}"`;
 	const fts = sql.identifier(ftsName(s));
+	// Inside the query, so that rows left out do not use up the limit.
+	const kept = s.where ? sql`AND rowid IN (SELECT ${s.table.id} FROM ${s.table} WHERE ${s.where})` : sql``;
 	try {
 		const rows = db.all<{ rowid: number }>(
-			sql`SELECT rowid FROM ${fts} WHERE ${fts} MATCH ${phrase} ORDER BY rank LIMIT ${limit * 4}`
+			sql`SELECT rowid FROM ${fts} WHERE ${fts} MATCH ${phrase} ${kept} ORDER BY rank LIMIT ${limit}`
 		);
 		return rows.map((r) => r.rowid);
 	} catch {
@@ -137,7 +139,7 @@ function searchOne(db: Db, s: Searchable, q: string, limit: number): SearchHit[]
 	let rows: Record<string, unknown>[];
 	if (ids) {
 		rows = ids.length
-			? (db.select().from(table).where(scope(inArray(table.id, ids))).all() as Record<string, unknown>[])
+			? (db.select().from(table).where(inArray(table.id, ids)).all() as Record<string, unknown>[])
 			: [];
 		const rank = new Map(ids.map((id, i) => [id, i]));
 		rows.sort((a, b) => rank.get(a.id as number)! - rank.get(b.id as number)!);
