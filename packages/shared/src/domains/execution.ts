@@ -504,6 +504,9 @@ export const zDocOp = z.object({
 			canDelete: z.boolean()
 		})
 		.nullable(),
+	/** The OPs this one waits on, by id, whether or not they are done. */
+	dependsOn: z.array(z.number().int()),
+	/** The numbers of those that are not done yet. */
 	waitingOnOps: z.array(z.string()),
 	holds: z.array(zExecHold),
 	openNcs: z.array(z.object({ id: z.number().int(), issueNumber: z.string(), title: z.string() })),

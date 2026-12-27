@@ -186,6 +186,7 @@ function op(o: DocOpOut): DocOp {
 			can_edit: o.redline.canEdit,
 			can_delete: o.redline.canDelete
 		},
+		depends_on: o.dependsOn,
 		waiting_on_ops: o.waitingOnOps,
 		holds: o.holds.map(hold),
 		open_ncs: o.openNcs.map((n) => ({ id: n.id, issue_number: n.issueNumber, title: n.title })),

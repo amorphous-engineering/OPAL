@@ -231,6 +231,20 @@ describe('gates', () => {
 		expect((await t.complete(e.id, '2.1')).status).toBe(200);
 	});
 
+	test('the document names the OPs an OP depends on, also after they are done', async () => {
+		const t = await setup();
+		const { pid, tr } = await treeProc(t);
+		await t.ok('PUT', `/procedures/${pid}/steps/${tr.op2.id}/dependencies`, { dependsOn: [tr.op1.id] });
+		await t.ok('POST', `/procedures/${pid}/publish`, {});
+		const e = await t.cut(pid);
+		const links = async () => (await t.doc(e.id)).ops.map((o: any) => o.dependsOn);
+		const op1 = await t.stepOf(e.id, '1');
+		expect((await links()).slice(0, 2)).toEqual([[], [op1]]);
+		await t.complete(e.id, '1.1');
+		await t.complete(e.id, '1.2');
+		expect((await links()).slice(0, 2)).toEqual([[], [op1]]);
+	});
+
 	test('an inactive execution refuses commitments', async () => {
 		const t = await setup();
 		const pid = await t.published(['A', 'B']);

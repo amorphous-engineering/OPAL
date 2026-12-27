@@ -390,6 +390,7 @@ export function buildDocument(ctx: Ctx, executionId: number): ExecutionDocument 
 			isContingency: op.isContingency,
 			isAdHoc: op.adhoc !== null,
 			redline,
+			dependsOn: op.dependsOn,
 			waitingOnOps: waitingOps,
 			holds,
 			openNcs,
