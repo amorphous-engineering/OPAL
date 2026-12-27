@@ -24,7 +24,8 @@ export const INSTRUCTIONS = [
 	'- Scope. Create a part only when it was ordered, is in stock, or is in the CAD assembly. A part that is merely mentioned is not created.',
 	'- Bulk edits. Before renaming or editing more than a handful of records, show the list, before and after, and wait for approval. A question about a convention is not approval to apply it.',
 	'- Before creating parts, call parts_schema for the tiers, categories, custom fields and numbering format.',
-	'- Part numbers are never reused, so a part created by mistake keeps its number. Search for an existing part (parts_list, search_query) before creating one.'
+	'- Part numbers are never reused, so a part created by mistake keeps its number. Search for an existing part (parts_list, search_query) before creating one.',
+	'- Before writing or changing a procedure, call procedures_guide. A procedure is OPs (stages of work) that each hold sub-steps (one action each, completed one by one); procedures_build creates the whole tree in one call.'
 ].join('\n');
 
 function errorText(e: unknown): string {
