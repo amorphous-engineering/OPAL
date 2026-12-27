@@ -516,9 +516,9 @@ export class ExecutionStore implements DocController {
 		} else if (e.key === 'n' && (!isHeader || leaf)) {
 			e.preventDefault();
 			const order = cur.step.order;
-			const open = () =>
-				document.querySelector<HTMLInputElement>(`[data-note-input="${order}"]`)?.focus();
-			if (!document.querySelector(`[data-note-input="${order}"]`)) {
+			const box = () => document.getElementById(`note-box-${order}`);
+			const open = () => box()?.focus();
+			if (!box()) {
 				if (leaf) this.overrides[`op:${cur.op.order}`] = true;
 				else this.overrides[`step:${order}`] = true;
 				setTimeout(open, 50);
