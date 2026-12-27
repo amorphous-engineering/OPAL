@@ -318,6 +318,15 @@ describe('an API token cannot mint or promote a person', () => {
 		expect((await call({ ...t, tokenId: row.id }, 'PATCH', `/users/${bob.id}`, { jobTitle: 'Tech' })).status).toBe(200);
 	});
 
+	test('no token can deactivate an account, its own included', async () => {
+		const { call, makeUser, db } = await setup();
+		const root = makeUser('root', { admin: true });
+		const bob = makeUser('bob');
+		expect((await call(tokenOf(root, true), 'DELETE', `/users/${bob.id}`)).status).toBe(403);
+		expect((await call(tokenOf(bob, false), 'DELETE', `/users/${bob.id}`)).status).toBe(403);
+		expect(db.select().from(user).where(eq(user.id, bob.id)).get()!.isActive).toBe(true);
+	});
+
 	test('a token that sends back the values an account already has is not changing them', async () => {
 		const { call, makeUser, db } = await setup();
 		const root = makeUser('root', { admin: true });
