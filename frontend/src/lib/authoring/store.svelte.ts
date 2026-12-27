@@ -98,6 +98,8 @@ interface Job {
 	version: number;
 	run: () => Promise<void>;
 	chain: Promise<void>;
+	/** An upload, add or removal already on its way: a flush waits for it and does not repeat it. */
+	once?: boolean;
 }
 
 /** Document fields of a step that mirror onto its OP. */
@@ -553,7 +555,7 @@ export class AuthorStore implements DocController {
 
 	async flushAll() {
 		const running: Promise<void>[] = [];
-		for (const job of this.jobs.values()) running.push(this.runJob(job));
+		for (const job of this.jobs.values()) running.push(job.once ? job.chain : this.runJob(job));
 		await Promise.all(running);
 	}
 
@@ -913,12 +915,15 @@ export class AuthorStore implements DocController {
 			error: null,
 			version: 0,
 			run,
-			chain: Promise.resolve()
+			chain: Promise.resolve(),
+			once: true
 		};
 		this.jobs.set(job.key, job);
 		this.refreshSummary(stepId);
 		try {
-			await run();
+			const running = run();
+			job.chain = running.catch(() => {});
+			await running;
 			this.savedAt = Date.now();
 			this.noteChanged();
 		} catch (e) {
