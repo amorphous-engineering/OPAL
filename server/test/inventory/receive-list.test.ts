@@ -120,6 +120,18 @@ describe('receiving stock', () => {
 		expect(explicit.body.items[0].serialNumber).toBe('MY-SERIAL');
 	});
 
+	test('an issued serial skips the ones that units of the part already have', async () => {
+		const s = await setup();
+		setProject(s.db, [{ level: 1, name: 'Flight', code: 'F', requireLot: true, autoSerial: true }]);
+		const p = makePart(s.db, { tier: 1, tracking: 'serialized' });
+		const other = makePart(s.db, { tier: 1, tracking: 'serialized' });
+		await receive(s, p.id, '1', 'A', { serialNumber: '001' });
+		await receive(s, p.id, '1', 'A', { serialNumber: '003' });
+		const r = await s.call('POST', '/inventory', { partId: p.id, quantity: '2', location: 'A' });
+		expect(r.body.items.map((i: { serialNumber: string }) => i.serialNumber)).toEqual(['002', '004']);
+		expect((await receive(s, other.id, '1')).serialNumber).toBe('001');
+	});
+
 	test('one serial number cannot label several units', async () => {
 		const s = await setup();
 		const p = makePart(s.db, { tracking: 'serialized' });
