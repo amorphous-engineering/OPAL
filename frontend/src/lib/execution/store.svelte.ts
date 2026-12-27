@@ -16,6 +16,7 @@
 import type { ExecutionComment } from '@opal/shared';
 import { api, opal } from '#lib/api.js';
 import { toast, toastError } from '#lib/components/opal/index.js';
+import { onServerEvent } from '#lib/components/shell/events.js';
 import {
 	isActionable,
 	isShort,
@@ -88,7 +89,7 @@ export class ExecutionStore implements DocController {
 	private statusByKey: Record<string, string> = {};
 	private sig = '';
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
-	private events: EventSource | undefined;
+	private offEvents: (() => void) | undefined;
 	private polling = false;
 	private pollAgain = false;
 	private stopped = false;
@@ -157,7 +158,7 @@ export class ExecutionStore implements DocController {
 	stop() {
 		this.stopped = true;
 		clearInterval(this.pollTimer);
-		this.events?.close();
+		this.offEvents?.();
 		document.removeEventListener('visibilitychange', this.onVisible);
 		window.removeEventListener('pagehide', this.leave);
 		this.leave();
@@ -175,21 +176,16 @@ export class ExecutionStore implements DocController {
 		}
 	};
 
-	/** SSE accelerates the poll: any event for this work order triggers one immediately. */
+	/**
+	 * SSE accelerates the poll: any event for this work order triggers one immediately. It comes over
+	 * the shell's stream, because a browser allows six connections to a host across all its tabs.
+	 */
 	private connectEvents() {
-		if (typeof EventSource === 'undefined') return;
-		const es = new EventSource('/api/events/stream');
-		es.onmessage = (m) => {
-			try {
-				const ev = JSON.parse(m.data) as { type: string; data?: { executionId?: number } };
-				if (ev.data?.executionId !== this.id) return;
-				if (ev.type === 'execution_comment') void this.loadComments();
-				else this.pollNow();
-			} catch {
-				/* heartbeat or malformed frame */
-			}
-		};
-		this.events = es;
+		this.offEvents = onServerEvent('*', (ev) => {
+			if (ev.data?.executionId !== this.id) return;
+			if (ev.type === 'execution_comment') void this.loadComments();
+			else this.pollNow();
+		});
 	}
 
 	// ---------- comments ----------

@@ -35,11 +35,11 @@ function open() {
 		} catch {
 			return;
 		}
-		for (const fn of handlers.get(event.type) ?? []) fn(event);
+		for (const type of [event.type, '*']) for (const fn of handlers.get(type) ?? []) fn(event);
 	};
 }
 
-/** Subscribe to one event type; returns the unsubscribe function. */
+/** Subscribe to one event type, or `*` for every type; returns the unsubscribe function. */
 export function onServerEvent(type: string, fn: Handler): () => void {
 	let set = handlers.get(type);
 	if (!set) handlers.set(type, (set = new Set()));
