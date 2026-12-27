@@ -77,6 +77,8 @@ screen, in links, in exports and in MCP, and moves no stored row.
   through `codec.canonical`, so `WO-4`, `WO-0004` and `WO-00004` name the same record. A search
   text stays as typed. `textMatch` (`platform/search.ts`) looks for it and for its stored form
   (`codec.search`, which also finds a partial number). Use it for the search of every list.
+- A part number never changes when the scheme changes (prefix, separator, format, tier codes). The
+  settings keep each earlier scheme that a number on record needs, and the codec reads them all.
 - Text that leaves the server outside `runOp` (raw routes, SSE, files) must call
   `numbersFor(db).display()`. A number from a person in a field outside `NUMBER_KEYS` must go through
   `numbersFor(db).canonical()` in the service.

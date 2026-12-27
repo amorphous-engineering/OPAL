@@ -26,10 +26,11 @@ export interface Family {
 
 /** The family of a stored part number. */
 export function familyOf(db: Db, pn: string): Family {
-	const joiner = variantJoiner(getProjectConfig(db));
+	// A number of an earlier scheme keeps the joiner of that scheme.
 	const split = numbersFor(db).split(pn);
+	const joiner = split?.joiner || variantJoiner(getProjectConfig(db));
 	if (split) return { base: split.base, joiner };
-	// Outside the current scheme (an older format, an import): a suffix counts when the
+	// Outside every scheme (an import, a scheme from before they were kept): a suffix counts when the
 	// number before it is on record, else the number is a base of its own.
 	const m = joiner ? new RegExp(`^(.+)${esc(joiner)}\\d{3}$`).exec(pn) : null;
 	if (m && pnExists(db, m[1]!)) return { base: m[1]!, joiner };

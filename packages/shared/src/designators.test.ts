@@ -53,6 +53,49 @@ describe('sequence numbers', () => {
 	});
 });
 
+describe('a scheme that changed', () => {
+	const moved: PartNumberScheme = { ...scheme, prefix: 'MJV' };
+	const c = numberCodec(4, moved, [scheme]);
+
+	test('a number of the earlier scheme shows, resolves and is found like a number of the current one', () => {
+		for (const p of ['SPX', 'MJV']) {
+			expect(c.display(`Fit ${p}-F-0000000132 here`)).toBe(`Fit ${p}-F-0132 here`);
+			expect(c.canonical(`${p}-F-132`)).toBe(`${p}-F-0000000132`);
+			expect(c.search(`${p}-F-01`)).toBe(`${p}-F-00000001`);
+		}
+		expect(c.canonical('Tank')).toBe('Tank');
+		expect(c.search('valve')).toBe('valve');
+	});
+
+	test('the numbers written in a text come in the order of the text', () => {
+		expect(c.find('SPX-F-0002, then MJV-F-0001').map((x) => x.stored)).toEqual(['SPX-F-0000000002', 'MJV-F-0000000001']);
+	});
+
+	test('a short format does not take the digits inside a number of another scheme', () => {
+		const bareNow = numberCodec(4, { ...scheme, format: '{sequence}' }, [{ ...scheme, separator: '.' }]);
+		expect(bareNow.find('Fit SPX.F.0001 and 0001')).toEqual([
+			{ text: 'SPX.F.0001', stored: 'SPX.F.0000000001' },
+			{ text: '0001', stored: '0000000001' }
+		]);
+	});
+
+	test('a text that two schemes read is the number that shows as that text', () => {
+		const two = numberCodec(4, { ...scheme, format: '{sequence}{sep}{variant}' }, [{ ...scheme, format: '{sequence}{sep}{tier_level}' }]);
+		expect(two.canonical('0001-1')).toBe('0000000001-1');
+		expect(two.canonical('0000000001-1')).toBe('0000000001-1');
+		expect(two.canonical('0001-001')).toBe('0000000001-001');
+	});
+
+	test('a number splits with the joiner of its own scheme', () => {
+		const dots = numberCodec(4, { ...scheme, separator: '.' }, [scheme, { ...scheme, separator: '' }]);
+		expect(dots.split('SPX-F-0000000132-002')).toEqual({ base: 'SPX-F-0000000132', variant: '002', joiner: '-' });
+		expect(dots.split('SPX.F.0000000132')).toEqual({ base: 'SPX.F.0000000132', variant: null, joiner: '.' });
+		// The scheme had no joiner, so its new variants take the current one.
+		expect(dots.split('SPXF0000000132')).toEqual({ base: 'SPXF0000000132', variant: null, joiner: '.' });
+		expect(dots.canonical('SPXF0132.002')).toBe('SPXF0000000132.002');
+	});
+});
+
 const variants: PartNumberScheme = { ...scheme, format: '{prefix}{sep}{tier_code}{sep}{sequence}{sep}{variant}' };
 const bare: PartNumberScheme = {
 	prefix: '',
@@ -147,8 +190,8 @@ describe('part numbers with variants', () => {
 	});
 
 	test('split gives the base and the variant code', () => {
-		expect(c.split('SPX-F-0000001337-003')).toEqual({ base: 'SPX-F-0000001337', variant: '003' });
-		expect(c.split('SPX-F-0000001337')).toEqual({ base: 'SPX-F-0000001337', variant: null });
+		expect(c.split('SPX-F-0000001337-003')).toEqual({ base: 'SPX-F-0000001337', variant: '003', joiner: '-' });
+		expect(c.split('SPX-F-0000001337')).toEqual({ base: 'SPX-F-0000001337', variant: null, joiner: '-' });
 		expect(c.split('SPX-F-1337-003')).toBeNull();
 		expect(c.split('LEGACY-12')).toBeNull();
 	});
@@ -182,20 +225,20 @@ describe('part numbers with variants off', () => {
 	test('numbers without a suffix work as before', () => {
 		expect(c.display('SPX-F-0000000132')).toBe('SPX-F-0132');
 		expect(c.canonical('SPX-F-132')).toBe('SPX-F-0000000132');
-		expect(c.split('SPX-F-0000000132')).toEqual({ base: 'SPX-F-0000000132', variant: null });
+		expect(c.split('SPX-F-0000000132')).toEqual({ base: 'SPX-F-0000000132', variant: null, joiner: '-' });
 	});
 
 	test('variants made before variants were turned off still read', () => {
 		expect(c.display('SPX-F-0000000132-002')).toBe('SPX-F-0132-002');
 		expect(c.canonical('SPX-F-132-002')).toBe('SPX-F-0000000132-002');
 		expect(c.search('SPX-F-132-002')).toBe('SPX-F-0000000132-002');
-		expect(c.split('SPX-F-0000000132-002')).toEqual({ base: 'SPX-F-0000000132', variant: '002' });
+		expect(c.split('SPX-F-0000000132-002')).toEqual({ base: 'SPX-F-0000000132', variant: '002', joiner: '-' });
 	});
 
 	test('with no separator a suffix cannot be told from the sequence and is not read', () => {
 		const none = numberCodec(4, { ...scheme, separator: '', format: '{prefix}{tier_code}{sequence}' });
 		expect(none.display('SPXF0000000132')).toBe('SPXF0132');
-		expect(none.split('SPXF0000000132')).toEqual({ base: 'SPXF0000000132', variant: null });
+		expect(none.split('SPXF0000000132')).toEqual({ base: 'SPXF0000000132', variant: null, joiner: '' });
 		expect(none.canonical('SPXF132')).toBe('SPXF0000000132');
 	});
 

@@ -80,7 +80,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * The base format around `{sequence}` as two regex sources, and the joiner before a variant
  * code. Null when the format has no sequence.
  */
-function schemeParts(s: PartNumberScheme): { before: string; after: string; joiner: string | null } | null {
+function schemeParts(s: PartNumberScheme, joiners: string[]): { before: string; after: string; joiner: string | null } | null {
 	const alt = (xs: string[]) => (xs.length ? `(?:${xs.map(esc).join('|')})` : '(?!)');
 	const token: Record<string, string> = {
 		prefix: esc(s.prefix),
@@ -97,15 +97,15 @@ function schemeParts(s: PartNumberScheme): { before: string; after: string; join
 				return m ? (token[m[1]!] ?? esc(chunk)) : esc(chunk);
 			})
 			.join('');
-	const { base, joiner } = variantFormat(s.format);
+	const { base } = variantFormat(s.format);
 	const at = base.indexOf('{sequence}');
 	if (at < 0) return null;
 	// An empty joiner would make the variant code run into the sequence digits.
-	const j = joiner.replaceAll('{sep}', s.separator);
+	const j = variantJoinerOf(s);
 	return {
 		before: src(base.slice(0, at)),
 		after: src(base.slice(at + '{sequence}'.length)),
-		joiner: j ? esc(j) : null
+		joiner: j ? esc(j) : joiners.length ? alt(joiners) : null
 	};
 }
 
@@ -124,9 +124,10 @@ export interface NumberCodec {
 	search(q: string): string;
 	/**
 	 * A stored part number split into its base (up to and including the sequence) and its
-	 * variant code. A number without a suffix has `variant: null`. Null outside the scheme.
+	 * variant code. A number without a suffix has `variant: null`. `joiner` goes before a new
+	 * variant code of that base; it is empty when the scheme has none. Null outside the scheme.
 	 */
-	split(stored: string): { base: string; variant: string | null } | null;
+	split(stored: string): { base: string; variant: string | null; joiner: string } | null;
 	/**
 	 * Part numbers written in prose, in order: each as written and in its stored form. The sequence
 	 * must be written at the display width or longer, so a short run like `3-4` under a format with
@@ -136,8 +137,62 @@ export interface NumberCodec {
 	find(text: string): { text: string; stored: string }[];
 }
 
-export function numberCodec(width: number, scheme: PartNumberScheme = FALLBACK_SCHEME): NumberCodec {
-	const parts = schemeParts(scheme);
+/**
+ * `former`: earlier schemes that still have numbers on record. A stored number never changes, so
+ * it reads by the scheme that made it. The current scheme goes first.
+ */
+export function numberCodec(width: number, scheme: PartNumberScheme = FALLBACK_SCHEME, former: PartNumberScheme[] = []): NumberCodec {
+	const schemes = [scheme, ...former];
+	const joiners = [...new Set(schemes.map(variantJoinerOf).filter(Boolean))];
+	const all = schemes.map((s) => schemeCodec(width, s, former.length ? joiners : []));
+	const strip = ({ text, stored }: Found) => ({ text, stored });
+	const display = (text: string) => all.reduce((out, c) => c.display(out), text);
+	const split = (stored: string) => {
+		for (const c of all) {
+			const hit = c.split(stored);
+			if (hit) return hit;
+		}
+		return null;
+	};
+	// Two schemes can read one text (`0001-1` is variant 1, or tier 1). The reading that shows as
+	// the text itself is the one a person copied; else the current scheme wins.
+	const pick = (text: string, read: (c: SchemeCodec) => string) => {
+		const readings = all.map(read).filter((out) => out !== text);
+		return readings.find((out) => display(out) === text) ?? readings[0] ?? text;
+	};
+	return {
+		width,
+		display,
+		canonical(value) {
+			// A stored number is canonical, whatever another scheme makes of its text.
+			const v = value.trim();
+			if (split(splitMark(v)[0])) return v;
+			return pick(value, (c) => c.canonical(value));
+		},
+		search: (q) => pick(q, (c) => c.search(q)),
+		split,
+		find(text) {
+			const hits = all.flatMap((c) => c.find(text));
+			// `0001` inside `SPX.F.0001` is a part of that number, not a number of its own.
+			const inside = (a: Found, b: Found) =>
+				b.text.length > a.text.length && b.at <= a.at && a.at + a.text.length <= b.at + b.text.length;
+			return hits
+				.filter((a) => !hits.some((b) => inside(a, b)))
+				.sort((a, b) => a.at - b.at)
+				.map(strip);
+		}
+	};
+}
+
+/** What goes before a variant code under this scheme (`-` of `F-1337-002`), rendered. */
+export const variantJoinerOf = (s: PartNumberScheme): string => variantFormat(s.format).joiner.replaceAll('{sep}', s.separator);
+
+type Found = { text: string; stored: string; at: number };
+type SchemeCodec = Omit<NumberCodec, 'find'> & { find(text: string): Found[] };
+
+/** `joiners`: what a variant code can follow when the scheme itself has no joiner. */
+function schemeCodec(width: number, scheme: PartNumberScheme, joiners: string[]): SchemeCodec {
+	const parts = schemeParts(scheme, joiners);
 	const suffix = (digits: string) => (parts?.joiner ? `(?:(${parts.joiner})(\\d${digits}))?` : '()()');
 	const pnStored = parts
 		? new RegExp(
@@ -213,11 +268,12 @@ export function numberCodec(width: number, scheme: PartNumberScheme = FALLBACK_S
 		},
 		split(stored) {
 			const m = pnSplit?.exec(stored);
-			return m ? { base: m[1]!, variant: m[3] || null } : null;
+			return m ? { base: m[1]!, variant: m[3] || null, joiner: m[2] || variantJoinerOf(scheme) || (joiners[0] ?? '') } : null;
 		},
 		find(text) {
 			if (!pnInText) return [];
 			return [...text.matchAll(pnInText)].map((m) => ({
+				at: m.index,
 				text: m[0],
 				stored: m[1]! + full(m[2]!) + m[3]! + code(m[4], m[5])
 			}));

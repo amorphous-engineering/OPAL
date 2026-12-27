@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { nextPartNumber, peekNextPartNumber, pnExists, validatePartNumber } from '../../src/services/org/numbering.ts';
 import { designatorSequence } from '../../src/db/schema/index.ts';
 import { nextSerial } from '../../src/services/designators.ts';
-import { numbersFor } from '../../src/services/org/project.ts';
+import { numbersFor, PROJECT_CONFIG_KEY } from '../../src/services/org/project.ts';
+import { getSetting } from '../../src/services/org/settings.ts';
 import { part, setting } from './schema.ts';
 import { setup } from './helpers.ts';
 
@@ -306,6 +307,43 @@ describe('part numbers', () => {
 		expect(stored()).toEqual(['BP-F-0000000001']);
 		// the old width still finds the part
 		expect((await call(root, 'GET', '/parts?q=BP-F-0001')).json).toBeTruthy();
+	});
+
+	test('a part keeps its number and is found by it after the numbering scheme changes', async () => {
+		const { db, call, makeUser } = await setup();
+		const root = makeUser('root', { admin: true });
+		const format = '{prefix}{sep}{tier_code}{sep}{sequence}';
+		const schemes: [string, Record<string, unknown>][] = [
+			['BP-F-0002', config()],
+			['MJV-F-0003', config({ partNumbering: { prefix: 'MJV', separator: '-', sequenceDigits: 4, format } })],
+			['MJV-FL-0004', config({ partNumbering: { prefix: 'MJV', separator: '-', sequenceDigits: 4, format }, tiers: [{ level: 1, name: 'Flight', code: 'FL' }] })],
+			// Back to the first scheme: the two between stay readable.
+			['BP-F-0005', config()]
+		];
+		// The first part comes from the fallback scheme, before the organization has settings.
+		const made: { id: number; pn: string }[] = [];
+		const create = async () => (await call(root, 'POST', '/parts', { name: 'Flange', tier: 1 })).json;
+		const first = await create();
+		expect(first.internalPn).toBe('PN-1-0001');
+		made.push({ id: first.id, pn: first.internalPn });
+		for (const [i, [pn, settings]] of schemes.entries()) {
+			expect((await call(root, i ? 'PUT' : 'POST', '/settings/organization', settings)).status).toBeLessThan(300);
+			const p = await create();
+			expect(p.internalPn).toBe(pn);
+			made.push({ id: p.id, pn });
+			for (const m of made) {
+				expect((await call(root, 'GET', `/parts/${m.id}`)).json.internalPn).toBe(m.pn);
+				expect((await call(root, 'GET', `/parts/number/${m.pn}`)).json.id).toBe(m.id);
+				for (const path of ['/parts?q=', '/search?q=']) {
+					const found = (await call(root, 'GET', path + m.pn)).json;
+					expect((found.items ?? found).map((x: any) => x.id)).toEqual([m.id]);
+				}
+			}
+		}
+		expect(db.select().from(part).all().every((p: any) => /\d{10}$/.test(p.internalPn))).toBe(true);
+		// Only a scheme that a number needs is kept: the scheme in force is not one of them.
+		const kept = JSON.parse(getSetting(db, PROJECT_CONFIG_KEY)!).formerSchemes;
+		expect(kept.map((s: any) => [s.prefix, s.tiers.map((t: any) => t.code).join()])).toEqual([['PN', ''], ['MJV', 'F,G'], ['MJV', 'FL']]);
 	});
 
 	test('serials keep counting per stored part number after the display width changes', async () => {
