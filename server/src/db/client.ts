@@ -5,7 +5,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { join } from 'node:path';
 import { embedded } from '../http/embedded.ts';
-import { raiseIdCounters, raiseWorkOrderCounter } from './counters.ts';
+import { raiseIdCounters, raiseStepCounter, raiseWorkOrderCounter } from './counters.ts';
 import { retireAbortedStatus } from './retire-aborted.ts';
 import { ensureInstanceId } from './instance-id.ts';
 import { holdsPlaintextSecret, sealDatabase } from './seal-secrets.ts';
@@ -85,6 +85,7 @@ export function openDb(
 	if (onDisk) {
 		raiseWorkOrderCounter(sqlite);
 		raiseIdCounters(sqlite);
+		raiseStepCounter(sqlite);
 		sealDatabase(sqlite, last === 0, options.scrubLater);
 		ensureInstanceId(sqlite);
 	}

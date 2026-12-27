@@ -27,21 +27,23 @@ function client(db: Db) {
 	};
 }
 
-describe('the work order counter after a 1.x import', () => {
-	const FIXTURES = join(import.meta.dir, '../fixtures/legacy-released');
+const FIXTURES = join(import.meta.dir, '../fixtures/legacy-released');
 
-	async function imported(change: (old: Database) => void): Promise<string> {
-		const dir = tempDir();
-		const path = join(dir, 'opal.db');
-		writeFileSync(path, Bun.gunzipSync(new Uint8Array(readFileSync(join(FIXTURES, 'v1.4.0-beta.3.db.gz')))));
-		Bun.spawnSync(['tar', '-xzf', join(FIXTURES, 'v1.4.0-beta.3.attachments.tgz'), '-C', dir]);
-		const old = new Database(path);
-		change(old);
-		old.close();
-		const report = (await importInPlace(path))!;
-		expect(report.failedRows).toEqual([]);
-		return path;
-	}
+/** The released 1.4 database, changed the way a person could have, then imported. */
+async function imported(change: (old: Database) => void): Promise<string> {
+	const dir = tempDir();
+	const path = join(dir, 'opal.db');
+	writeFileSync(path, Bun.gunzipSync(new Uint8Array(readFileSync(join(FIXTURES, 'v1.4.0-beta.3.db.gz')))));
+	Bun.spawnSync(['tar', '-xzf', join(FIXTURES, 'v1.4.0-beta.3.attachments.tgz'), '-C', dir]);
+	const old = new Database(path);
+	change(old);
+	old.close();
+	const report = (await importInPlace(path))!;
+	expect(report.failedRows).toEqual([]);
+	return path;
+}
+
+describe('the work order counter after a 1.x import', () => {
 	async function cut(path: string): Promise<number> {
 		const db = openDb(path);
 		const { id } = db.$client.query("SELECT id FROM procedure WHERE status = 'released' AND current_version_id IS NOT NULL AND procedure_type = 'op' LIMIT 1").get() as { id: number };
@@ -81,6 +83,40 @@ describe('the work order counter after a 1.x import', () => {
 		counter(path, right + 40);
 		openDb(path).$client.close();
 		expect(counter(path)).toBe(right + 40);
+	}, 60_000);
+});
+
+describe('the step id counter after a 1.x import', () => {
+	/** In 1.x, someone deleted the newest published step from the draft. */
+	const withoutNewestStep = (old: Database) => {
+		const { top } = old.query("SELECT max(json_extract(s.value, '$.id')) AS top FROM procedure_version v, json_each(v.content, '$.steps') s").get() as { top: number };
+		for (const [table, column] of [['step_kit', 'step_id'], ['step_image', 'step_id'], ['step_dependency', 'step_id'], ['step_dependency', 'depends_on_step_id'], ['procedure_step', 'id']]) {
+			old.run(`DELETE FROM ${table} WHERE ${column} >= ?`, [top]);
+		}
+	};
+	/** Adds a step to a new procedure, then restores the version that still names the deleted step. */
+	async function restoreAfterNewStep(path: string): Promise<number> {
+		const db = openDb(path);
+		const call = client(db);
+		const version = db.$client.query("SELECT v.id, v.procedure_id AS procedureId FROM procedure_version v, json_each(v.content, '$.steps') s ORDER BY json_extract(s.value, '$.id') DESC LIMIT 1").get() as { id: number; procedureId: number };
+		const projectId = (await call('GET', '/projects')).body.items[0].id;
+		const other = (await call('POST', '/procedures', { projectId, name: 'Other' })).body;
+		expect((await call('POST', `/procedures/${other.id}/steps`, { title: 'New step' })).status).toBe(200);
+		const { status } = await call('POST', `/procedures/${version.procedureId}/versions/${version.id}/restore`, {});
+		db.$client.close();
+		return status;
+	}
+
+	test('sits above a deleted step that a version still names, so the version can be restored', async () => {
+		expect(await restoreAfterNewStep(await imported(withoutNewestStep))).toBe(200);
+	}, 60_000);
+
+	test('is raised at the next start when an earlier import left it too low', async () => {
+		const path = await imported(withoutNewestStep);
+		const db = new Database(path);
+		db.run("UPDATE sqlite_sequence SET seq = (SELECT max(id) FROM procedure_step) WHERE name = 'procedure_step'");
+		db.close();
+		expect(await restoreAfterNewStep(path)).toBe(200);
 	}, 60_000);
 });
 

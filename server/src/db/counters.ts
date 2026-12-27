@@ -36,3 +36,12 @@ export function raiseIdCounter(sqlite: Database, table: string, top: number): vo
 	if (!row) sqlite.query('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(table, top);
 	else if (row.seq < top) sqlite.query('UPDATE sqlite_sequence SET seq = ? WHERE name = ?').run(top, table);
 }
+
+/**
+ * A 1.x database could reuse the id of a deleted step, and its versions still name that step. A
+ * restore brings the step back under its own id, so no step written since may have it.
+ */
+export function raiseStepCounter(sqlite: Database): void {
+	const { top } = sqlite.query("SELECT max(json_extract(s.value, '$.id')) AS top FROM procedure_version v, json_each(v.content, '$.steps') s").get() as { top: number | null };
+	if (top !== null) raiseIdCounter(sqlite, 'procedure_step', top);
+}

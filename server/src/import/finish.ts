@@ -1,5 +1,6 @@
 /** audit_log, designator_sequence and the id counters. */
 import { sql } from 'drizzle-orm';
+import { raiseIdCounter, raiseStepCounter } from '../db/counters.ts';
 import { designatorSequence, part, stockRecord } from '../db/schema/index.ts';
 import { legacyAudit } from '../db/schema/legacy.ts';
 import { validatePartNumber } from '../services/org/numbering.ts';
@@ -94,7 +95,7 @@ export function importDesignators(c: ImportCtx): void {
 	void warn;
 }
 
-/** Autoincrement counters sit above the highest id of each table. */
+/** Autoincrement counters sit above the highest id of each table, and of each step a version names. */
 export function setSequences(c: ImportCtx): void {
 	const sqlite = c.d.$client;
 	const tables = sqlite
@@ -102,8 +103,7 @@ export function setSequences(c: ImportCtx): void {
 		.all() as { name: string }[];
 	for (const { name } of tables) {
 		const max = (sqlite.query(`SELECT MAX(id) AS m FROM ${ident(name)}`).get() as { m: number | null }).m ?? 0;
-		if (max === 0) continue;
-		const set = sqlite.query('UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?');
-		if (set.run(max, name).changes === 0) sqlite.query('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(name, max);
+		if (max !== 0) raiseIdCounter(sqlite, name, max);
 	}
+	raiseStepCounter(sqlite);
 }
