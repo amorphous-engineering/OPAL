@@ -117,7 +117,7 @@
 		{ key: 'partName', label: 'Name' },
 		{ key: 'perWorkOrder', label: 'Per WO', align: 'right', mono: true, width: '6rem' },
 		{ key: 'required', label: 'Required', align: 'right', mono: true, width: '6rem' },
-		{ key: 'available', label: 'On hand', align: 'right', mono: true, width: '6rem' },
+		{ key: 'available', label: 'Available', align: 'right', mono: true, width: '6rem' },
 		{ key: 'isAvailable', label: 'Check', width: '6rem' }
 	];
 </script>

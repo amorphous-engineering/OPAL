@@ -317,7 +317,7 @@ export function previewCut(
 	);
 	const onHand = onHandByPart(ctx, partIds);
 	const have = (id: number) => (onHand.get(id) ?? 0) as Qty;
-	const line = (partId: number, perWo: Qty, required: Qty, usage: 'consume' | 'tooling' | null) => {
+	const line = (partId: number, perWo: Qty, required: Qty, usage: 'consume' | 'tooling' | null, available = have(partId)) => {
 		const p = parts.get(partId)!;
 		return {
 			partId,
@@ -326,8 +326,8 @@ export function previewCut(
 			uom: p.unitOfMeasure,
 			perWorkOrder: formatQty(perWo),
 			required: formatQty(required),
-			available: formatQty(have(partId)),
-			isAvailable: have(partId) >= required,
+			available: formatQty(available),
+			isAvailable: available >= required,
 			usage
 		};
 	};
@@ -345,9 +345,16 @@ export function previewCut(
 			agg.set(key, cur);
 		}
 	}
+	// A part in both kits is drawn from the same stock: the steps have what the procedure kit leaves.
+	const kitDraw = new Map(snap.kit.map((k) => [k.partId, parseQty(k.quantity) * input.quantity]));
+	const left = (id: number) => Math.max(0, have(id) - (kitDraw.get(id) ?? 0)) as Qty;
 	const stepKit = [...agg.values()]
 		.sort((a, b) => a.partId - b.partId || a.usage.localeCompare(b.usage))
-		.map((a) => line(a.partId, a.per as Qty, (a.usage === 'consume' ? a.per * input.quantity : a.per) as Qty, a.usage));
+		.map((a) =>
+			a.usage === 'consume'
+				? line(a.partId, a.per as Qty, (a.per * input.quantity) as Qty, a.usage, left(a.partId))
+				: line(a.partId, a.per as Qty, a.per as Qty, a.usage)
+		);
 	const planned = snap.procedure.procedureType === 'build' ? snap.outputs : [];
 	checkCutUnits(ctx.db, planned, input.quantity);
 	const outputs = planned.map((o) => {

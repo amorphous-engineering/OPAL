@@ -160,6 +160,26 @@ describe('reading and editing', () => {
 	});
 });
 
+describe('the kit check of the cut preview', () => {
+	test('a part in the procedure kit and in a step kit needs stock for both', async () => {
+		const t = await setup();
+		const screw = await t.bulk('Screw');
+		const p = await t.proc('Kitted');
+		const s = await t.step(p.id, 'A');
+		await t.ok('POST', `/procedures/${p.id}/kit`, { partId: screw.id, quantity: '4' });
+		await t.ok('POST', `/procedures/${p.id}/steps/${s.id}/kit`, { partId: screw.id, quantity: '4' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		await t.stock(screw.id, '5');
+		const preview = () => t.ok('GET', `/executions/preview?procedureId=${p.id}&quantity=1`);
+		const short = await preview();
+		expect(short.allAvailable).toBe(false);
+		expect(short.kit[0]).toMatchObject({ required: '4', available: '5', isAvailable: true });
+		expect(short.stepKit[0]).toMatchObject({ required: '4', available: '1', isAvailable: false });
+		await t.stock(screw.id, '3');
+		expect((await preview()).allAvailable).toBe(true);
+	});
+});
+
 describe('derived status', () => {
 	test('the first completed step moves the execution to in work and starts the clock', async () => {
 		const t = await setup();
