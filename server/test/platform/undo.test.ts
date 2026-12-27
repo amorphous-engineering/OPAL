@@ -4,6 +4,7 @@ import type { Ctx } from '../../src/context.ts';
 import { auditLog, part } from '../../src/db/schema/index.ts';
 import { registerReversible, revertRows } from '../../src/services/platform/undo.ts';
 import { insert, update } from '../../src/write.ts';
+import { setup as shopSetup } from '../execution/helpers.ts';
 import { setup } from './helpers.ts';
 
 // Test operations: the real ones are registered by their areas.
@@ -112,5 +113,49 @@ describe('undo last action', () => {
 		await s.call('POST', '/undo/last');
 		const ops = s.db.select().from(auditLog).all().map((r) => r.op);
 		expect(ops.filter((o) => o === 'undo.last').length).toBeGreaterThan(0);
+	});
+});
+
+describe('undoing a create that other records depend on', () => {
+	test('a template stays once another person added a step to it', async () => {
+		const t = await shopSetup();
+		const p = await t.proc('Shared draft');
+		expect((await t.call('POST', `/procedures/${p.id}/steps`, { title: 'Ben wrote this' }, t.benActor)).status).toBe(200);
+		const undo = await t.call('POST', '/undo/last', {});
+		expect({ status: undo.status, error: undo.json.error }).toEqual({ status: 409, error: 'undo_blocked' });
+		expect((await t.ok('GET', `/procedures/${p.id}/draft`)).steps.map((s: any) => s.title)).toEqual(['Ben wrote this']);
+	});
+
+	test('a template stays once a dataset names it', async () => {
+		const t = await shopSetup();
+		const p = await t.proc('Leak check');
+		const project = (await t.ok('GET', `/procedures/${p.id}`)).projectId;
+		const made = await t.call(
+			'POST',
+			'/datasets',
+			{ projectId: project, name: 'Leak rate', procedureId: p.id, schema: { fields: [{ name: 'rate', type: 'number' }] } },
+			t.benActor
+		);
+		expect(made.status).toBe(201);
+		expect((await t.call('POST', '/undo/last', {})).json.error).toBe('undo_blocked');
+	});
+
+	test('a workcenter stays on the step and the profile that name it', async () => {
+		const t = await shopSetup();
+		const p = await t.proc('Weld');
+		const wc = await t.ok('POST', '/workcenters', { code: 'W1', name: 'Bench' });
+		expect((await t.call('POST', `/procedures/${p.id}/steps`, { title: 'Prep', workcenterId: wc.id }, t.benActor)).status).toBe(200);
+		expect((await t.call('PATCH', `/users/${t.ben.id}`, { workcenterId: wc.id }, t.benActor)).status).toBe(200);
+		const undo = await t.call('POST', '/undo/last', {});
+		expect({ status: undo.status, error: undo.json.error }).toEqual({ status: 409, error: 'undo_blocked' });
+		expect((await t.ok('GET', `/procedures/${p.id}/draft`)).steps[0].workcenterId).toBe(wc.id);
+		expect((await t.ok('GET', `/users/${t.ben.id}`)).workcenter?.id).toBe(wc.id);
+	});
+
+	test('a create that nothing depends on still goes', async () => {
+		const t = await shopSetup();
+		const p = await t.proc('Pencil');
+		expect((await t.call('POST', '/undo/last', {})).status).toBe(200);
+		expect((await t.call('GET', `/procedures/${p.id}`)).status).toBe(404);
 	});
 });
