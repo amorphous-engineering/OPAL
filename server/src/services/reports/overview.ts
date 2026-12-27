@@ -187,9 +187,15 @@ registerOverviewSection('stockAttention', (ctx) => {
 		due,
 		href: href(r)
 	});
+	// One row per record, so the count is the count of the list that the tile opens. The record page
+	// shows both facts.
+	const overdue = calibrationReport(ctx).overdue;
+	const listed = new Set(overdue.map((r) => r.id));
 	const rows = [
-		...calibrationReport(ctx).overdue.map((r) => row(r, 'calibration_overdue', r.calibrationDueAt!)),
-		...expiringStock(ctx).map((r) => row(r, r.isExpired ? 'expired' : 'expiring', r.expirationDate!))
+		...overdue.map((r) => row(r, 'calibration_overdue', r.calibrationDueAt!)),
+		...expiringStock(ctx)
+			.filter((r) => !listed.has(r.id))
+			.map((r) => row(r, r.isExpired ? 'expired' : 'expiring', r.expirationDate!))
 	];
 	return {
 		items: rows.slice(0, CAP),

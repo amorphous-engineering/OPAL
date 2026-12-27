@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
 import { parseQty } from '@opal/shared';
-import { project, user } from '../../src/db/schema/index.ts';
+import { project, stockRecord, user } from '../../src/db/schema/index.ts';
 import { createApp } from '../../src/app.ts';
 import { update } from '../../src/write.ts';
 import { makePart, setup as baseSetup } from '../inventory/helpers.ts';
@@ -98,6 +99,16 @@ describe('overview', () => {
 		expect(kinds.filter((k: string) => k === 'expired').length).toBe(1);
 		expect(kinds.filter((k: string) => k === 'expiring').length).toBe(1);
 		expect(o.stockAttention.flagged).toBe(o.stockAttention.total - 1);
+	});
+
+	test('a tool that is overdue for calibration and expired counts once, as in the stock list', async () => {
+		const s = await setup();
+		const tool = makePart(s.db, { isTooling: true });
+		const [t] = receiveStock(s.ctx, { partId: tool.id, quantity: parseQty('1'), location: 'A', expirationDate: '2020-01-01' });
+		s.db.update(stockRecord).set({ calibrationDueAt: '2020-01-01T00:00:00.000Z' }).where(eq(stockRecord.id, t!.id)).run();
+		const o = (await s.call('GET', '/overview')).body.stockAttention;
+		expect(o).toMatchObject({ total: 1, flagged: 1 });
+		expect((await s.call('GET', '/inventory?attention=true')).body.total).toBe(o.total);
 	});
 
 	test('the overview and the stock record agree on what is expired in the evening west of UTC', async () => {
