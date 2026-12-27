@@ -39,7 +39,7 @@ import { nextValue } from '../designators.ts';
 import { insert, remove, update } from '../../write.ts';
 import { receiveStock, receivingRulesFor, today } from '../inventory/index.ts';
 import { invalid } from '../inventory/ledger.ts';
-import { ensurePartsActive } from '../parts/lifecycle.ts';
+import { ensurePartsActive, ensurePartsOrderable } from '../parts/lifecycle.ts';
 import { lineTotal, parseMoney, showMoney } from './money.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
@@ -435,8 +435,8 @@ export function createPurchase(
 	if (i.supplierId) resolveSupplier(ctx, i.supplierId);
 	const reference = nextReference(ctx);
 	const checked = i.lines.map((l) => checkedLine(ctx, l));
-	// A line is a financial commitment: a draft part blocks it.
-	ensurePartsActive(ctx, i.lines.map((l) => l.partId), `PO ${reference} line add`);
+	// A line is a financial commitment: a draft or an obsolete part blocks it.
+	ensurePartsOrderable(ctx, i.lines.map((l) => l.partId), `PO ${reference} line add`);
 
 	const p = insert(ctx, purchase, {
 		reference,
@@ -541,7 +541,7 @@ export function place(ctx: Ctx, id: number): Purchase {
 	if (p.status !== 'draft') throw conflict('wrong_state', `Cannot place a purchase order that is ${p.status}`);
 	const lines = linesOf(ctx, id);
 	if (!lines.length) throw conflict('no_lines', 'Add at least one line before placing the order');
-	ensurePartsActive(ctx, lines.map((r) => r.l.partId), `placing PO ${p.reference}`);
+	ensurePartsOrderable(ctx, lines.map((r) => r.l.partId), `placing PO ${p.reference}`);
 	update(ctx, purchase, id, { status: 'ordered', orderedAt: now() });
 	return getPurchase(ctx, id);
 }
@@ -657,7 +657,7 @@ export function addLine(ctx: Ctx, i: LineInput & { id: number }): PurchaseLine {
 		throw forbidden('This action needs a signed-in person, not an API token');
 	}
 	const c = checkedLine(ctx, i);
-	ensurePartsActive(ctx, [i.partId], `PO ${p.reference} line add`);
+	ensurePartsOrderable(ctx, [i.partId], `PO ${p.reference} line add`);
 	const l = insert(ctx, purchaseLine, {
 		purchaseId: p.id,
 		partId: i.partId,

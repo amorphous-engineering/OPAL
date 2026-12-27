@@ -496,6 +496,7 @@ export function createVariant(ctx: Ctx, input: z.output<typeof zVariantCreate>):
 	if (!config?.partNumbering.variants) {
 		throw conflict('variants_off', 'Part number variants are off; an admin turns them on in the numbering settings');
 	}
+	if (src.state === 'obsolete') throw conflict('wrong_state', `${src.internalPn} is obsolete. Reinstate it to file a variant.`);
 	const keep = <T>(given: T | undefined, old: T): T => (given === undefined ? old : given);
 	const row = insert(ctx, part, {
 		internalPn: nextVariantNumber(ctx, familyOf(ctx.db, src.internalPn)),

@@ -135,7 +135,7 @@
 			href={`/inventory/new?part_id=${part.id}`}
 			disabled={part.state !== 'active'}>RECEIVE STOCK</Button
 		>
-		{#if detail.family.nextNumber}
+		{#if part.state !== 'obsolete' && detail.family.nextNumber}
 			<Button variant="outline" size="sm" href={`/parts/${part.id}/variant`}>VARIANT</Button>
 		{/if}
 		{#if part.state === 'active' && detail.bomLockedBy}

@@ -104,6 +104,18 @@ describe('part number variants', () => {
 		expect(res.json.error).toBe('variants_off');
 	});
 
+	test('an obsolete part takes no variant until it is reinstated', async () => {
+		const { api, create, activate, variant, counter } = await org();
+		const p = await create({ name: 'Strut' });
+		await activate(p.id);
+		await api('POST', `/parts/${p.id}/obsolete`, { cause: 'Superseded' });
+		const res = await variant(p.id);
+		expect([res.status, res.json.error]).toEqual([409, 'wrong_state']);
+		expect(counter('PNV-SPX-F-0000000001')).toBe(1);
+		await api('POST', `/parts/${p.id}/reinstate`, { reason: 'Needed again' });
+		expect((await variant(p.id)).status).toBe(201);
+	});
+
 	test('a family refuses a variant after code 999', async () => {
 		const { create, variant, db } = await org();
 		const p = await create({ name: 'Strut' });

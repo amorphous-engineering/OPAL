@@ -4,7 +4,7 @@
  * Anything that commits a part to the physical world refuses drafts through ensurePartsActive.
  */
 import { conflict, forbidden, OpalError, type Part, now } from '@opal/shared';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
 import { part, user } from '../../db/schema/index.ts';
 import { update } from '../../write.ts';
@@ -35,6 +35,28 @@ export function ensurePartsActive(ctx: Pick<Ctx, 'db'>, partIds: Iterable<number
 		'draft_parts_blocked',
 		`${drafts.length} draft part(s) block ${action}: ${pns}. Activate them, then retry.`,
 		Object.fromEntries(drafts.map((p) => [`part.${p.id}`, `${p.internalPn} ${p.name} is a draft`]))
+	);
+}
+
+/**
+ * Refuse when any of the parts is a draft or obsolete: a new order is for parts in service. An order
+ * placed before the part retired still takes its delivery, so receiving asks ensurePartsActive.
+ */
+export function ensurePartsOrderable(ctx: Pick<Ctx, 'db'>, partIds: Iterable<number>, action: string): void {
+	const ids = [...new Set(partIds)];
+	ensurePartsActive(ctx, ids, action);
+	const retired = ctx.db
+		.select()
+		.from(part)
+		.where(and(inArray(part.id, ids), eq(part.state, 'obsolete')))
+		.orderBy(part.id)
+		.all();
+	if (!retired.length) return;
+	throw new OpalError(
+		409,
+		'obsolete_parts_blocked',
+		`${retired.length} obsolete part(s) block ${action}: ${retired.map((p) => p.internalPn).join(', ')}. Reinstate them, or order another part.`,
+		Object.fromEntries(retired.map((p) => [`part.${p.id}`, `${p.internalPn} ${p.name} is obsolete`]))
 	);
 }
 

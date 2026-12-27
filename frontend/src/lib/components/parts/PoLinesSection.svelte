@@ -14,9 +14,9 @@
 
 	let { detail, lines }: { detail: PartDetail; lines: PartPoLine[] } = $props();
 
-	// Context pre-fill: ordering from the part makes it the first line. Drafts cannot be ordered.
+	// Context pre-fill: ordering from the part makes it the first line. Only an active part is ordered.
 	const orderHref = $derived(
-		detail.part.state === 'draft' ? undefined : `/purchases/new?part_id=${detail.part.id}`
+		detail.part.state === 'active' ? `/purchases/new?part_id=${detail.part.id}` : undefined
 	);
 
 	const columns: Column<PartPoLine>[] = [
