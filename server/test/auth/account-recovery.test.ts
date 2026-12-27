@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { apiToken, auditLog, passkeyCredential } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, passkeyCredential, session, user } from '../../src/db/schema/index.ts';
 import { hashPassword } from '../../src/auth/tokens.ts';
 import { adminSession, harness, makeUser, signIn } from './helpers.ts';
 
@@ -53,5 +53,53 @@ describe('account recovery', () => {
 		const { token: adminToken } = await (await h.call('POST', '/auth/tokens', { name: 'admin-agent' }, { cookie: admin })).json();
 		await h.call('POST', `/users/${bob.id}/reset-password`, undefined, { cookie: admin });
 		expect((await h.call('GET', '/auth/me', undefined, { authorization: `Bearer ${adminToken}` })).status).toBe(200);
+	});
+});
+
+describe('a password sign-in still being checked when the account changes', () => {
+	/** Starts bob's sign-in, runs `change` while the password check is still going, then lets it finish. */
+	async function signInDuring(change: (t: Awaited<ReturnType<typeof team>>) => unknown) {
+		const t = await team();
+		const verify = Bun.password.verify.bind(Bun.password);
+		let started!: () => void;
+		let finish!: () => void;
+		const running = new Promise<void>((r) => (started = r));
+		const held = new Promise<void>((r) => (finish = r));
+		const spy = spyOn(Bun.password, 'verify').mockImplementation((async (password: string, hash: string) => {
+			const ok = await verify(password, hash);
+			started();
+			await held;
+			return ok;
+		}) as never);
+		try {
+			const before = t.h.db.select().from(session).all().length;
+			const login = t.h.call('POST', '/auth/login', { username: 'bob', password: 'bobs-password-1' });
+			await running;
+			await change(t);
+			finish();
+			return { status: (await login).status, made: t.h.db.select().from(session).all().length - before };
+		} finally {
+			finish();
+			spy.mockRestore();
+		}
+	}
+
+	test('gives no session after an admin reset the password', async () => {
+		expect(await signInDuring(({ h, admin, bob }) => h.call('POST', `/users/${bob.id}/reset-password`, undefined, { cookie: admin }))).toEqual({
+			status: 401,
+			made: 0
+		});
+	});
+
+	test('gives no session after the password changed or the account was deactivated', async () => {
+		const passwordHash = await hashPassword('bobs-password-2');
+		const set = (over: Partial<typeof user.$inferInsert>) =>
+			signInDuring(({ h, bob }) => h.db.update(user).set(over).where(eq(user.id, bob.id)).run());
+		expect(await set({ passwordHash })).toEqual({ status: 401, made: 0 });
+		expect(await set({ isActive: false })).toEqual({ status: 401, made: 0 });
+	});
+
+	test('gives a session when nothing changed', async () => {
+		expect(await signInDuring(() => undefined)).toEqual({ status: 200, made: 1 });
 	});
 });

@@ -245,16 +245,18 @@ export const authImpls = [
 			if (!u || !u.isActive || !u.passwordHash) await burnVerify(input.password);
 			return good;
 		});
-		if (!u || !ok) {
-			// One message for unknown user, wrong password, inactive and passwordless accounts.
-			throw new OpalError(401, 'invalid_credentials', 'Invalid username or password');
-		}
+		// One message for unknown user, wrong password, inactive and passwordless accounts.
+		const invalidCredentials = () => new OpalError(401, 'invalid_credentials', 'Invalid username or password');
+		if (!u || !ok) throw invalidCredentials();
 		loginThrottle.reset(key);
 		dailyThrottle.reset(key);
 		usernameThrottle.release(nameKey);
 		return ctx.write!(() => {
-			startSession(ctx, u, 'password');
-			return { user: present(ctx.db, u) };
+			// A reset, a new password or a deactivation may have finished while this one hashed.
+			const again = ctx.db.select().from(user).where(eq(user.id, u.id)).get();
+			if (!again?.isActive || again.passwordHash !== u.passwordHash) throw invalidCredentials();
+			startSession(ctx, again, 'password');
+			return { user: present(ctx.db, again) };
 		});
 	}, { verifyFirst: true }),
 
