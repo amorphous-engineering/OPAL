@@ -195,6 +195,7 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 		f.lotNumber ? inArray(stockRecord.lotNumber, [f.lotNumber, numbersFor(ctx.db).canonical(f.lotNumber)]) : undefined,
 		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined,
 		textMatch(
+			ctx.db,
 			f.q,
 			stockRecord.opalNumber,
 			stockRecord.lotNumber,

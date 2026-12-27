@@ -129,7 +129,7 @@ export function list(ctx: Ctx, input: ListInput) {
 			: input.topLevel === false
 				? inArray(part.id, ctx.db.select({ id: bomLine.componentId }).from(bomLine))
 				: undefined,
-		textMatch(input.q, part.name, part.internalPn, part.externalPn, part.description)
+		textMatch(ctx.db, input.q, part.name, part.internalPn, part.externalPn, part.description)
 	);
 	const offset = Math.max(0, Number(input.cursor) || 0);
 	const dir = input.dir === 'asc' ? asc : desc;

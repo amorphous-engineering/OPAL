@@ -102,7 +102,7 @@ export function list(
 	i: { cursor?: string; limit: number; q?: string; projectId?: number; procedureId?: number; state?: DatasetState }
 ) {
 	const where = and(
-		textMatch(i.q, dataset.name),
+		textMatch(ctx.db, i.q, dataset.name),
 		i.projectId !== undefined ? eq(dataset.projectId, i.projectId) : undefined, // added by projects
 		i.procedureId !== undefined ? eq(dataset.procedureId, i.procedureId) : undefined,
 		i.state ? eq(dataset.state, i.state) : undefined

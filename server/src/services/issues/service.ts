@@ -307,7 +307,7 @@ export function list(
 		states = wanted as TicketState[];
 	}
 	const where = and(
-		textMatch(input.q, issue.title, issue.issueNumber),
+		textMatch(ctx.db, input.q, issue.title, issue.issueNumber),
 		input.projectId ? eq(issue.projectId, input.projectId) : undefined, // added by projects
 		input.assignedToId ? eq(issue.assignedToId, input.assignedToId) : undefined,
 		input.issueType ? eq(issue.issueType, input.issueType) : undefined,

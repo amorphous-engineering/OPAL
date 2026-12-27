@@ -51,7 +51,7 @@ export function listSuppliers(
 	i: { cursor?: string; limit: number; q?: string; active?: boolean; sort: 'name' | 'code'; dir: 'asc' | 'desc' }
 ) {
 	const where = and(
-		textMatch(i.q, supplier.name, supplier.code, supplier.email),
+		textMatch(ctx.db, i.q, supplier.name, supplier.code, supplier.email),
 		i.active === undefined ? undefined : eq(supplier.isActive, i.active)
 	);
 	const total = ctx.db.select({ n: sql<number>`count(*)` }).from(supplier).where(where).get()?.n ?? 0;

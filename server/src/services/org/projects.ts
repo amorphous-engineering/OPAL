@@ -55,7 +55,7 @@ export function listProjects(
 		.where(
 			and(
 				input.state ? eq(project.state, input.state) : undefined,
-				textMatch(input.search, project.name, project.code)
+				textMatch(ctx.db, input.search, project.name, project.code)
 			)
 		)
 		.orderBy(asc(project.code))

@@ -155,7 +155,7 @@ export function list(
 				input.status ? eq(procedure.status, input.status) : undefined,
 				input.projectId ? eq(procedure.projectId, input.projectId) : undefined,
 				input.procedureType ? eq(procedure.procedureType, input.procedureType) : undefined,
-				textMatch(input.q, procedure.templateNumber, procedure.name, procedure.description)
+				textMatch(ctx.db, input.q, procedure.templateNumber, procedure.name, procedure.description)
 			)
 		)
 		.all();

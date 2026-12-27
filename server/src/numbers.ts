@@ -17,9 +17,6 @@ const NUMBER_KEYS = new Set([
 	'partNumber'
 ]);
 
-/** Search fields: a whole or partial number becomes what the stored form contains. */
-const SEARCH_KEYS = new Set(['q']);
-
 export function canonicalInput(value: unknown, codec: NumberCodec): unknown {
 	if (Array.isArray(value)) return value.map((v) => canonicalInput(v, codec));
 	// Only plain objects: an uploaded File and the like pass through as they are.
@@ -29,7 +26,6 @@ export function canonicalInput(value: unknown, codec: NumberCodec): unknown {
 	return Object.fromEntries(
 		Object.entries(value).map(([k, v]) => {
 			if (typeof v === 'string' && NUMBER_KEYS.has(k)) return [k, codec.canonical(v)];
-			if (typeof v === 'string' && SEARCH_KEYS.has(k)) return [k, codec.search(v)];
 			return [k, canonicalInput(v, codec)];
 		})
 	);

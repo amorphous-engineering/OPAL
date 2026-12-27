@@ -295,8 +295,8 @@ export function listPurchases(
 		i.awaiting ? inArray(purchase.status, ['ordered', 'partial']) : undefined,
 		i.overdue ? and(lt(purchase.targetDate, today()), notInArray(purchase.status, DONE as never[])) : undefined,
 		i.supplierId ? eq(purchase.supplierId, i.supplierId) : undefined,
-		textMatch(i.supplier, supName),
-		textMatch(i.q, purchase.reference, supName, purchase.supplierReference),
+		textMatch(ctx.db, i.supplier, supName),
+		textMatch(ctx.db, i.q, purchase.reference, supName, purchase.supplierReference),
 		i.targetFrom ? sql`${purchase.targetDate} >= ${i.targetFrom}` : undefined,
 		i.targetTo ? sql`${purchase.targetDate} <= ${i.targetTo}` : undefined
 	];

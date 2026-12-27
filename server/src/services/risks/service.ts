@@ -18,6 +18,7 @@ import {
 import { type SQL, and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
+import type { Db } from '../../db/client.ts';
 import {
 	auditLog,
 	issue,
@@ -364,9 +365,9 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 const scoreSql = sql`(${risk.probability} * ${risk.impact})`;
 const residualSql = sql`(CASE WHEN ${risk.residualProbability} IS NOT NULL AND ${risk.residualImpact} IS NOT NULL THEN ${risk.residualProbability} * ${risk.residualImpact} END)`;
 
-export function where(f: RiskFilters): SQL | undefined {
+export function where(db: Db, f: RiskFilters): SQL | undefined {
 	return and(
-		textMatch(f.q, risk.title, risk.riskNumber),
+		textMatch(db, f.q, risk.title, risk.riskNumber),
 		f.projectId !== undefined ? eq(risk.projectId, f.projectId) : undefined, // added by projects
 		f.disposition ? eq(risk.disposition, f.disposition) : undefined,
 		f.severity === 'low' ? lte(scoreSql, 5) : undefined,
@@ -404,7 +405,7 @@ export function list(
 		limit: number;
 	}
 ) {
-	const w = where(input);
+	const w = where(ctx.db, input);
 	const total = ctx.db.select({ n: count() }).from(risk).where(w).get()?.n ?? 0;
 	const offset = Math.max(0, Number(input.cursor) || 0);
 	const rows = ctx.db
@@ -579,7 +580,7 @@ export function reviewStamp(ctx: Ctx, input: RiskFilters & { riskIds?: number[] 
 		.where(
 			and(
 				inArray(risk.disposition, [...RISK_LIVE_DISPOSITIONS]),
-				input.riskIds ? inArray(risk.id, input.riskIds) : where(input)
+				input.riskIds ? inArray(risk.id, input.riskIds) : where(ctx.db, input)
 			)
 		)
 		.all();

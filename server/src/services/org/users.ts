@@ -72,7 +72,7 @@ export function listUsers(
 ) {
 	const where = and(
 		input.isActive === undefined ? undefined : eq(user.isActive, input.isActive),
-		textMatch(input.search, user.name, user.username, user.email)
+		textMatch(ctx.db, input.search, user.name, user.username, user.email)
 	);
 	const total = ctx.db.select({ n: sql<number>`count(*)` }).from(user).where(where).get()!.n;
 	const offset = Number(input.cursor ?? 0) || 0;

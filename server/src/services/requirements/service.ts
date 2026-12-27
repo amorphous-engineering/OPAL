@@ -124,7 +124,7 @@ export function list(
 		input.category ? eq(requirement.category, input.category) : undefined,
 		input.level !== undefined ? eq(requirement.level, input.level) : undefined,
 		input.parentId ? eq(requirement.parentId, input.parentId) : undefined,
-		textMatch(input.q, requirement.reqNumber, requirement.title, requirement.statement)
+		textMatch(ctx.db, input.q, requirement.reqNumber, requirement.title, requirement.statement)
 	);
 	const total = ctx.db.select({ n: count() }).from(requirement).where(where).get()!.n;
 	// The cursor is the offset: the order is number then revision.

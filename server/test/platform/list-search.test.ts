@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
+import { sql } from 'drizzle-orm';
 import { setup } from '../execution/helpers.ts';
 
 type Shop = Awaited<ReturnType<typeof setup>>;
@@ -57,4 +58,25 @@ describe('the search of a list takes the text as typed', () => {
 			}).toEqual({ both: 2, underscore: 1, percent: 0 });
 		});
 	}
+
+	test('text that reads as a sequence number is found as text and as the number', async () => {
+		const part = await t.ok('POST', '/parts', { name: 'Torx bit T-10', externalPn: 'PO-77', tier: 3, trackingType: 'bulk' });
+		await t.ok('POST', `/parts/${part.id}/activate`, { cause: 'test' });
+		await t.stock(part.id, '1', 'T-12', { lotNumber: 'PO-7731' });
+		for (const q of ['T-10', 'PO-77']) {
+			expect((await t.ok('GET', `/parts?q=${q}`)).items.map((p: any) => p.id)).toEqual([part.id]);
+			expect((await t.ok('GET', `/search?q=${q}`)).map((h: any) => h.label)).toContain('Torx bit T-10');
+		}
+		for (const q of ['T-12', 'PO-7731']) expect(await count('/inventory?q=', q)).toBe(1);
+		const first = (await t.ok('GET', '/executions?limit=200')).items.map((e: any) => e.woNumber).sort()[0];
+		expect((await t.ok('GET', `/executions?q=${first.replace(/-0+/, '-')}`)).items.map((e: any) => e.woNumber)).toEqual([first]);
+	});
+
+	test('the start of a number does not find a number that only starts that way in the database', async () => {
+		const p = await t.published(['A']);
+		const wo = await t.cut(p);
+		t.db.run(sql`UPDATE execution SET wo_number = 'WO-0000000123' WHERE id = ${wo.id}`);
+		const found = async (q: string) => (await t.ok('GET', `/executions?limit=200&q=${q}`)).items.some((e: any) => e.woNumber === 'WO-0123');
+		expect({ 'WO-01': await found('WO-01'), 'WO-00': await found('WO-00') }).toEqual({ 'WO-01': true, 'WO-00': false });
+	});
 });

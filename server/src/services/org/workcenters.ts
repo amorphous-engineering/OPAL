@@ -49,7 +49,7 @@ export function listWorkcenters(ctx: Ctx, input: { activeOnly?: boolean; search?
 		.where(
 			and(
 				input.activeOnly === false ? undefined : eq(workcenter.isActive, true),
-				textMatch(input.search, workcenter.name, workcenter.code)
+				textMatch(ctx.db, input.search, workcenter.name, workcenter.code)
 			)
 		)
 		.orderBy(workcenter.code)

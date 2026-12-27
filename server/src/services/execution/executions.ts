@@ -210,10 +210,10 @@ export function listExecutions(
 		input.projectId ? eq(execution.projectId, input.projectId) : undefined,
 		input.q?.trim()
 			? or(
-					textMatch(input.q, execution.woNumber),
+					textMatch(ctx.db, input.q, execution.woNumber),
 					inArray(
 						execution.procedureId,
-						ctx.db.select({ id: procedure.id }).from(procedure).where(textMatch(input.q, procedure.name, procedure.templateNumber))
+						ctx.db.select({ id: procedure.id }).from(procedure).where(textMatch(ctx.db, input.q, procedure.name, procedure.templateNumber))
 					)
 				)
 			: undefined,
