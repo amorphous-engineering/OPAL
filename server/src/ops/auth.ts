@@ -522,7 +522,7 @@ export const authImpls = [
 		return settingsView(readSettings(ctx.db));
 	}),
 
-	implement(contracts.auth.settings.testDiscovery, (ctx) => testDiscovery(readSettings(ctx.db))),
+	implement(contracts.auth.settings.testDiscovery, (ctx) => testDiscovery(readSettings(ctx.db)), { verifyFirst: true }),
 
 	// ------------------------------------------------------------ OAuth approval (MCP clients)
 

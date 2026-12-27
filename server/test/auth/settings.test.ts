@@ -258,6 +258,36 @@ describe('test discovery', () => {
 		expect(res.message).not.toContain('ECONNREFUSED');
 	});
 
+	test('a provider that is slow to answer does not hold up other writes', async () => {
+		let answer!: () => void;
+		const held = new Promise<void>((r) => (answer = r));
+		let asked!: () => void;
+		const waiting = new Promise<void>((r) => (asked = r));
+		const slow = Bun.serve({
+			port: 0,
+			hostname: 'localhost',
+			async fetch() {
+				asked();
+				await held;
+				return new Response('late', { status: 503 });
+			}
+		});
+		try {
+			const h = await harness();
+			const cookie = await adminSession(h);
+			await h.call('PUT', '/settings/auth', body({ oidcEnabled: true, oidcIssuer: `http://localhost:${slow.port}`, oidcClientId: 'opal' }), { cookie });
+			const testing = h.call('POST', '/settings/auth/test', {}, { cookie });
+			await waiting;
+			const write = h.call('POST', '/auth/tokens', { name: 'other' }, { cookie });
+			expect(await Promise.race([write.then((r) => r.status), Bun.sleep(3000).then(() => 'waiting')])).toBe(201);
+			answer();
+			expect((await (await testing).json()).ok).toBe(false);
+		} finally {
+			answer();
+			slow.stop(true);
+		}
+	});
+
 	test('saving settings drops the cached provider metadata', async () => {
 		const h = await harness();
 		const cookie = await adminSession(h);
