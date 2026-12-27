@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { zProcedureSnapshot } from '@opal/shared';
+import { now, zProcedureSnapshot } from '@opal/shared';
 import { eq } from 'drizzle-orm';
 import { attachment, procedureStep, procedureVersion } from '../../src/db/schema/index.ts';
 import { snapshotFromLegacy } from '../../src/services/procedures/snapshot.ts';
@@ -198,6 +198,36 @@ describe('unpublished changes', () => {
 		expect(await s.ok('GET', `/procedures/${p.id}/kit`)).toHaveLength(1);
 		expect(await s.ok('GET', `/procedures/${p.id}/outputs`)).toHaveLength(1);
 		expect((await s.ok('GET', `/procedures/${p.id}`)).unpublishedChanges).toBe(false);
+	});
+
+	test('restore gives a new id to a step whose id a step of another procedure holds', async () => {
+		const s = await setup();
+		const p = await s.proc('Shared ids');
+		const { op1, op2, a, b } = await s.tree(p.id);
+		const nut = await s.part('Nut');
+		await s.ok('POST', `/procedures/${p.id}/steps/${a.id}/kit`, { partId: nut.id, quantity: '2' });
+		await s.ok('PUT', `/procedures/${p.id}/steps/${op2.id}/dependencies`, { dependsOn: [op1.id] });
+		await s.upload(p.id, a.id, s.png(), 'cap');
+		const v = await s.ok('POST', `/procedures/${p.id}/publish`, {});
+		const numbers = await s.numbers(p.id);
+		for (const id of [op1.id, op2.id]) await s.ok('DELETE', `/procedures/${p.id}/steps/${id}`);
+		// 1.x gave the ids of deleted steps to later steps.
+		const other = await s.proc('Later');
+		const at = now();
+		for (const [position, id] of [op1.id, a.id].entries()) {
+			s.db.insert(procedureStep).values({ id, procedureId: other.id, title: 'Later step', position, createdAt: at, updatedAt: at }).run();
+		}
+
+		await s.ok('POST', `/procedures/${p.id}/versions/${v.id}/restore`);
+		expect(await s.numbers(p.id)).toEqual(numbers);
+		const draft = await s.draft(p.id);
+		const [first, step, kept, second] = draft;
+		expect(new Set([first.id, step.id, op1.id, a.id]).size).toBe(4);
+		expect([kept.id, second.id]).toEqual([b.id, op2.id]);
+		expect([step.parentId, kept.parentId, second.dependsOn]).toEqual([first.id, first.id, [first.id]]);
+		expect(step.kit[0].partId).toBe(nut.id);
+		expect(step.images.map((i: any) => i.caption)).toEqual(['cap']);
+		expect((await s.draft(other.id)).map((x) => [x.id, x.title])).toEqual([[op1.id, 'Later step'], [a.id, 'Later step']]);
 	});
 
 	test('a procedure kit line keeps its use and its notes through publish and restore', async () => {

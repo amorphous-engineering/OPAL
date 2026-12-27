@@ -9,7 +9,7 @@ import {
 	conflict,
 	notFound
 } from '@opal/shared';
-import { desc, eq, inArray, like, max } from 'drizzle-orm';
+import { desc, eq, inArray, like, max, sql } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import type { Ctx } from '../../context.ts';
 import { actorUserId } from '../../context.ts';
@@ -225,7 +225,8 @@ export function diffVersions(ctx: Ctx, procedureId: number, aId: number, bId: nu
 
 /**
  * Replace the draft steps, kit and outputs with a version's snapshot. Step ids come back as they
- * were, so one id keeps naming one step across versions. The status and the current version stay.
+ * were, so one id keeps naming one step across versions, unless a step of another procedure holds
+ * the id. The status and the current version stay.
  */
 export function restoreVersion(ctx: Ctx, procedureId: number, versionId: number): Procedure {
 	draftRow(ctx.db, procedureId);
@@ -245,12 +246,22 @@ export function restoreVersion(ctx: Ctx, procedureId: number, versionId: number)
 	const place = new Map(
 		layoutAll(snap.steps.map((s) => ({ id: s.id, parentStepId: s.parentId, isContingency: s.isContingency && s.parentId === null, position: s.order }))).map((p) => [p.id, p])
 	);
+	// 1.x could give the id of a deleted step to a later one, so a step of another procedure can hold
+	// an id of this version. The restored step then takes an id that was never used.
+	const ids = snap.steps.map((s) => s.id);
+	const held = new Set(
+		ctx.db.select({ id: procedureStep.id }).from(procedureStep).where(inArray(procedureStep.id, ids)).all().map((r) => r.id)
+	);
+	const used = ctx.db.get<{ seq: number }>(sql`SELECT seq FROM sqlite_sequence WHERE name = 'procedure_step'`)?.seq ?? 0;
+	let last = Math.max(used, ...ids);
+	const idOf = new Map(ids.map((id) => [id, held.has(id) ? ++last : id]));
 	for (const s of snap.steps) {
 		const at = place.get(s.id)!;
+		const id = idOf.get(s.id)!;
 		insert(ctx, procedureStep, {
-			id: s.id,
+			id,
 			procedureId,
-			parentStepId: s.parentId,
+			parentStepId: s.parentId === null ? null : idOf.get(s.parentId)!,
 			isContingency: at.isContingency,
 			position: at.position,
 			title: s.title,
@@ -270,16 +281,16 @@ export function restoreVersion(ctx: Ctx, procedureId: number, versionId: number)
 				blobSha256: img.sha256,
 				filename: img.filename,
 				ownerType: 'procedure_step',
-				ownerId: s.id,
+				ownerId: id,
 				kind: 'step_image',
 				note: null,
 				uploadedById: actorUserId(ctx.actor)
 			});
-			insert(ctx, stepImage, { stepId: s.id, attachmentId: att.id, caption: img.caption, position });
+			insert(ctx, stepImage, { stepId: id, attachmentId: att.id, caption: img.caption, position });
 		});
 		for (const k of s.kit) {
 			insert(ctx, kitItem, {
-				stepId: s.id,
+				stepId: id,
 				partId: k.partId,
 				quantity: parseQty(k.quantity),
 				usage: k.usage,
@@ -289,7 +300,7 @@ export function restoreVersion(ctx: Ctx, procedureId: number, versionId: number)
 		}
 	}
 	for (const s of snap.steps) {
-		for (const dep of s.dependsOn) insert(ctx, stepDependency, { stepId: s.id, dependsOnStepId: dep });
+		for (const dep of s.dependsOn) insert(ctx, stepDependency, { stepId: idOf.get(s.id)!, dependsOnStepId: idOf.get(dep)! });
 	}
 	for (const k of snap.kit) {
 		insert(ctx, kitItem, { procedureId, stepId: null, partId: k.partId, quantity: parseQty(k.quantity), usage: k.usage ?? 'consume', notes: k.notes ?? null });
