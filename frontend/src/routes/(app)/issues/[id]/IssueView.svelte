@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { invalidate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, opal } from '#lib/api.js';
@@ -288,16 +289,23 @@
 	let dispType = $state<DispositionType | ''>('');
 	let dispRationale = $state('');
 	let dispBusy = $state(false);
-	// Seed the draft from the server and re-seed when the issue changes.
-	let seededFor = $state<string>('');
+	// The server values the draft last took. A refresh can land while someone types, so a field takes
+	// a new value only when its own value changed and nobody edited it since.
+	const seed: { type: DispositionType | ''; rationale: string } = { type: '', rationale: '' };
 	$effect(() => {
-		const key = `${issue.id}:${issue.updatedAt}`;
-		if (key !== seededFor) {
-			seededFor = key;
-			// `other` is only ever a signed 1.x disposition, and a signed one is not in this form.
-			dispType = issue.dispositionType === 'other' ? '' : (issue.dispositionType ?? '');
-			dispRationale = issue.dispositionRationale ?? '';
-		}
+		// `other` is only ever a signed 1.x disposition, and a signed one is not in this form.
+		const type = issue.dispositionType === 'other' ? '' : (issue.dispositionType ?? '');
+		const rationale = issue.dispositionRationale ?? '';
+		untrack(() => {
+			if (type !== seed.type) {
+				if (dispType === seed.type) dispType = type;
+				seed.type = type;
+			}
+			if (rationale !== seed.rationale) {
+				if (dispRationale === seed.rationale) dispRationale = rationale;
+				seed.rationale = rationale;
+			}
+		});
 	});
 
 	async function saveDraft() {
