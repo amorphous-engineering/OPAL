@@ -38,6 +38,15 @@ describe('redlines', () => {
 		expect((await t.ok('GET', `/executions/${e.id}/redlines`)).map((x: any) => x.number)).toEqual(['2R1', '2R2']);
 	});
 
+	test('two redlines of an OP never have the same number, also after a draft is deleted', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t, ['A', 'B']);
+		const first = (await redline(t, e, nc.id)).json;
+		await redline(t, e, nc.id);
+		await t.ok('DELETE', `/executions/${e.id}/redlines/${first.id}`);
+		expect((await redline(t, e, nc.id)).json.number).toBe('2R3');
+	});
+
 	test('the document puts a redline OP before its host and marks it ad hoc', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t);

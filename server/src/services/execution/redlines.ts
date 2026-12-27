@@ -169,7 +169,9 @@ export function createRedline(
 	}
 	checkKits(ctx, input.steps);
 	const strikes = checkStrikes(m, input.strikes ?? [], null);
-	const seq = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === host.id).length + 1;
+	// One past the highest, not the count: a deleted draft must not give its successor a number still in use.
+	const taken = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === host.id).map((r) => Number(/R(\d+)$/.exec(r.number)?.[1] ?? 0));
+	const seq = Math.max(0, ...taken) + 1;
 	const op = insert(ctx, adhocStep, {
 		executionId: m.exec.id,
 		issueId: nc.id,
