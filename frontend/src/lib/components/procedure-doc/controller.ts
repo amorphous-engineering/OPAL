@@ -208,8 +208,11 @@ export interface AuthorActions {
 	/** Every unit slot the procedure declares, for kit lines that install into one. */
 	unitSlots(): UnitSlot[];
 	removeKit(step: DocStep, kitId: number): Promise<void>;
-	/** Upload an image for use inside markdown; resolves to the markdown to insert. */
-	uploadInline(file: File): Promise<string>;
+	/**
+	 * Upload an image into the instructions of a step. `insert` puts the markdown at the cursor. It
+	 * returns false when its editor is gone, and the markdown then goes at the end of the text.
+	 */
+	uploadInline(step: DocStep, file: File, insert: (markdown: string) => boolean): Promise<void>;
 	/** Drag and drop: what is being dragged and where it would land. */
 	drag: { id: number | null; over: { id: number; pos: 'before' | 'after' | 'into' } | null };
 	dropOn(target: { id: number; pos: 'before' | 'after' | 'into' }): Promise<void>;

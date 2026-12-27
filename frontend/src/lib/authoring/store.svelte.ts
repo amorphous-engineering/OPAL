@@ -1217,16 +1217,20 @@ export class AuthorStore implements DocController {
 		});
 	};
 
-	uploadInline = async (file: File): Promise<string> => {
-		const fd = new FormData();
-		fd.append('file', file);
-		fd.append('ownerType', 'procedure');
-		fd.append('ownerId', String(this.procedureId));
-		fd.append('kind', 'inline');
-		const r = await api.post<{ id: number }>('/attachments', fd);
-		const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]]/g, '');
-		return `![${alt}](/api/attachments/${r.id}/download)`;
-	};
+	uploadInline = (step: DocStep, file: File, insert: (markdown: string) => boolean) =>
+		this.track(step.order, 'inline', async () => {
+			const fd = new FormData();
+			fd.append('file', file);
+			fd.append('ownerType', 'procedure');
+			fd.append('ownerId', String(this.procedureId));
+			fd.append('kind', 'inline');
+			const r = await api.post<{ id: number }>('/attachments', fd);
+			const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]]/g, '');
+			const markdown = `![${alt}](/api/attachments/${r.id}/download)`;
+			if (insert(markdown + '\n')) return;
+			const text = step.instructions?.trimEnd();
+			this.edit(step, { instructions: text ? `${text}\n\n${markdown}` : markdown });
+		});
 
 	// ---------- other editors ----------
 

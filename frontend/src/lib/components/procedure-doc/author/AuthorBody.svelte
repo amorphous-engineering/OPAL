@@ -105,6 +105,7 @@
 	{/if}
 
 	<MarkdownEditor
+		{step}
 		id={`instr-${step.order}`}
 		label="Instructions"
 		value={step.instructions}
