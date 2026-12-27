@@ -114,12 +114,16 @@
 		if (stored && JSON.stringify(stored) !== JSON.stringify(built.spec)) draft = draftOf(stored);
 	});
 
+	/** A spec takes the place of the older limits: the server refuses a field that has both. */
+	const setSpec = (spec: Spec, more: Partial<DocField> = {}) =>
+		patch({ ...more, spec }, ['min', 'max']);
+
 	function editSpec(p: Partial<SpecDraft>) {
 		const prevKind = draft.kind;
 		draft = { ...draft, ...p };
 		if (draft.kind === 'none') return patch({}, ['spec']);
 		const b = build(draft);
-		if (b.spec) patch({ spec: b.spec });
+		if (b.spec) setSpec(b.spec);
 		else if (draft.kind !== prevKind) patch({}, ['spec']);
 	}
 
@@ -131,16 +135,15 @@
 				: f.min != null
 					? { kind: 'min', lower: String(f.min) }
 					: { kind: 'max', upper: String(f.max) };
-		patch({ spec }, ['min', 'max']);
+		setSpec(spec);
 		draft = draftOf(spec);
 	}
 
 	const suggestion = $derived(f?.type === 'number' ? specFromLabel(f.label ?? '') : null);
 	function applySuggestion() {
 		if (!suggestion?.spec) return;
-		patch({
+		setSpec(suggestion.spec, {
 			label: suggestion.label,
-			spec: suggestion.spec,
 			...(suggestion.unit ? { unit: suggestion.unit } : {})
 		});
 		draft = draftOf(suggestion.spec);
