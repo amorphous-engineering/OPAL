@@ -613,6 +613,25 @@ describe('containment', () => {
 		expect((await call('POST', `/issues/${i.id}/review`)).body.ticketState).toBe('in_review');
 	});
 
+	test('the containment of an issue in review or done does not change until it goes back to work', async () => {
+		const { raise, call } = await setup();
+		const i = await raise();
+		const widen = () => call('POST', `/issues/${i.id}/containment`, { containment: 'wo' });
+		const p = (path: string, body?: object) => call('POST', `/issues/${i.id}/${path}`, body);
+		await p('start');
+		await p('review');
+		const inReview = await widen();
+		expect(inReview.status).toBe(409);
+		expect(inReview.body.message).toContain('return it to work');
+		await p('signoff');
+		const done = await widen();
+		expect(done.status).toBe(409);
+		expect(done.body.message).toContain('reopen it');
+		expect((await call('GET', `/issues/${i.id}`)).body.containment).toBe('advisory');
+		await p('reopen', { reason: 'found a gap' });
+		expect((await widen()).body).toMatchObject({ containment: 'wo', isBlocking: true });
+	});
+
 	test('an omitted boundary is kept and an explicit null clears it', async () => {
 		const { raise, call } = await setup();
 		const i = await raise({ containment: 'step', containmentStepId: 7 });

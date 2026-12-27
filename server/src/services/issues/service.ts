@@ -750,6 +750,10 @@ export function setContainment(
 ): Issue {
 	const r = load(ctx, input.id);
 	assertNotVoid(r);
+	// What an issue held is part of what gets signed off, so it stands from review on.
+	if (r.status === 'closed') throw refuse(`${r.issueNumber} is done; reopen it before changing its containment`);
+	if (ticketState(r) === 'in_review')
+		throw refuse(`${r.issueNumber} is in review; return it to work before changing its containment`);
 	const note = (input.note ?? '').trim();
 	const narrowing = CONTAINMENT_RANK[input.containment] < CONTAINMENT_RANK[r.containment];
 	const nextStepId =

@@ -61,6 +61,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 - A signed disposition freezes the observation and the disposition. A signed or done issue cannot be voided.
 - A part link can be added while Pending or In work, because investigation is when another affected part turns up. It comes off only while Pending. In review, Done and Void take no new link.
 - A risk link also obeys the risk, from either page: a realized or closed risk takes no new line, and an accepted, realized or closed risk loses none. The risk links of an issue in review, done or void stay as they are, from either page: it takes no new one, it loses none, and a risk with such a link is closed, not deleted.
+- The containment of an issue in review or done does not change. RETURN or REOPEN comes first.
 - Moving the boundary of a hold off an unfinished step releases that step, so it takes what narrowing takes. Setting a first boundary adds a hold and stays open.
 - A void issue shows its title struck through and its reason at the top. It has no controls except a comment.
 - Disposition fields sit behind EDIT until someone opens them. View mode shows a draft as facts.
