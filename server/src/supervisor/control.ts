@@ -29,6 +29,8 @@ export function startControl(port: number, handlers: ControlHandlers): Control {
 	const server = Bun.serve({
 		port,
 		hostname: '127.0.0.1',
+		// An update answers when it is done, and its download can take minutes. Bun would close the request after 10 s.
+		idleTimeout: 0,
 		async fetch(req) {
 			const origin = `http://127.0.0.1:${server.port}`;
 			const json = (body: unknown, status = 200) => Response.json(body, { status });

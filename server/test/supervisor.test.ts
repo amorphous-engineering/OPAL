@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { childHost } from '../src/supervisor/child.ts';
+import { startControl } from '../src/supervisor/control.ts';
 import { Supervisor, defaultChildCommand } from '../src/supervisor/supervisor.ts';
 import { hasDisplay, openCommand } from '../src/supervisor/browser.ts';
 import { assetName } from '../src/supervisor/updater.ts';
@@ -189,6 +190,21 @@ describe('control API', () => {
 		await until(() => code === 0);
 		expect(sup.child.state).toBe('stopped');
 	});
+	test('an action that takes longer than Bun waits by default still answers the page', async () => {
+		const control = startControl(0, {
+			status: () => ({}),
+			act: async () => {
+				await Bun.sleep(13_000);
+				return { ok: true, message: 'Updated' };
+			}
+		});
+		try {
+			const res = await fetch(`${control.origin}/api/update`, { method: 'POST', headers: { 'x-opal-key': control.secret } });
+			expect(await res.json()).toEqual({ ok: true, message: 'Updated' });
+		} finally {
+			control.stop();
+		}
+	}, 30_000);
 	test('update in a dev run is refused with a clear message', async () => {
 		const { sup } = make();
 		const r = await (await call(sup, 'update', { method: 'POST' })).json();
