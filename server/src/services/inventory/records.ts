@@ -14,9 +14,9 @@ import {
 	now,
 	QTY_SCALE
 } from '@opal/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, like, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
-import { auditLog, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
+import { auditLog, execution, executionOutput, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 import { getProjectConfig, getTier, levelDefaults, numbersFor } from '../org/project.ts';
 import { nextDesignator, nextSerial } from '../designators.ts';
@@ -406,8 +406,37 @@ export interface NewStockRecord {
 	sourceType: StockSource;
 }
 
+/** Will a work order still book this record as its output? A void or closed-short order makes nothing more. */
+function reservedForOrder(ctx: Ctx, stockId: number): boolean {
+	const moved = ctx.db.select({ id: stockMove.id }).from(stockMove).where(eq(stockMove.stockId, stockId)).get();
+	if (moved) return false;
+	const order = ctx.db
+		.select({ id: execution.id })
+		.from(executionOutput)
+		.innerJoin(execution, eq(execution.id, executionOutput.executionId))
+		.where(and(eq(executionOutput.stockId, stockId), notInArray(execution.status, ['void', 'closed_short'])))
+		.get();
+	return order !== undefined;
+}
+
+/**
+ * One serial names one unit of its part. A unit holds its serial while we still have it, or while it
+ * is reserved for a work order. One that left stock gives it up, so the same unit can be received again.
+ */
+function assertSerialFree(ctx: Ctx, partId: number, serial: string): void {
+	const holder = ctx.db
+		.select({ id: stockRecord.id, opalNumber: stockRecord.opalNumber })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(and(eq(part.id, partId), eq(part.trackingType, 'serialized'), eq(stockRecord.serialNumber, serial)))
+		.all()
+		.find((r) => stillHeld(ctx.db, r.id) || reservedForOrder(ctx, r.id));
+	if (holder) throw invalid('serialNumber', `${holder.opalNumber} of this part already has serial ${serial}`);
+}
+
 /** A stock record with an OPAL number and no moves yet: the balance is zero until one is written. */
 export function createStockRecord(ctx: Ctx, input: NewStockRecord): StockRow {
+	if (input.serialNumber) assertSerialFree(ctx, input.partId, input.serialNumber);
 	return insert(ctx, stockRecord, {
 		partId: input.partId,
 		opalNumber: nextDesignator(ctx, 'OPAL'),
@@ -552,8 +581,10 @@ export function correctStock(
 	const set: Partial<typeof stockRecord.$inferInsert> = {};
 	const lot = lotFor(ctx, patch.lotNumber, rec.lotNumber);
 	if (patch.lotNumber !== undefined && lot !== rec.lotNumber) set.lotNumber = lot;
-	if (patch.serialNumber !== undefined && (patch.serialNumber?.trim() || null) !== rec.serialNumber) {
-		set.serialNumber = patch.serialNumber?.trim() || null;
+	const serial = patch.serialNumber?.trim() || null;
+	if (patch.serialNumber !== undefined && serial !== rec.serialNumber) {
+		if (serial) assertSerialFree(ctx, rec.partId, serial);
+		set.serialNumber = serial;
 	}
 	if (patch.expirationDate !== undefined && patch.expirationDate !== rec.expirationDate) {
 		set.expirationDate = patch.expirationDate;
