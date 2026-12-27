@@ -83,6 +83,9 @@
 		leaving = 'no';
 	}
 
+	/** Send everything unsent. Null when it is all saved, else what is not and why. */
+	export const settle = () => store.settle();
+
 	/** The template is gone: what was not saved has nowhere to go. */
 	export function abandon() {
 		leaving = 'yes';

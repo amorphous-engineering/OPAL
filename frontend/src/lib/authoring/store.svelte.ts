@@ -156,6 +156,8 @@ export class AuthorStore implements DocController {
 			{ stepId: number; field: string; draft: SpecDraft; error: string | null; base: string }
 		>
 	>({});
+	/** The last upload, add, removal or sequence change that failed. `settle` reports it. */
+	private refused: { stepId: number; error: string } | null = null;
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
 	private smallDoc = true;
@@ -626,6 +628,7 @@ export class AuthorStore implements DocController {
 
 	/** Send everything unsent. Null when it is all saved, else what is not and why. */
 	async settle(): Promise<string | null> {
+		this.refused = null;
 		await this.flushAll();
 		// An edit made while that went out goes out too. Someone who never stops typing is told so.
 		const open = () =>
@@ -634,7 +637,8 @@ export class AuthorStore implements DocController {
 		const left =
 			[...this.held.values()][0] ??
 			[...this.jobs.values()].find((j) => j.state === 'error') ??
-			open()[0];
+			open()[0] ??
+			this.refused;
 		if (!left) return null;
 		const at = this.byId.get(left.stepId);
 		return `${at?.is_op ? 'OP' : 'Step'} ${at?.number ?? ''} is not saved: ${left.error ?? 'It still changes'}`;
@@ -964,18 +968,19 @@ export class AuthorStore implements DocController {
 		const before = op.depends_on ?? [];
 		op.depends_on = onIds;
 		op.waiting_on_ops = onIds.map((id) => this.opById.get(id)?.number ?? '?');
-		try {
-			await opal.procedures.steps.setDependencies({
-				id: this.procedureId,
-				stepId: op.order,
-				dependsOn: onIds
-			});
-			this.noteChanged();
-		} catch (e) {
-			op.depends_on = before;
-			op.waiting_on_ops = before.map((id) => this.opById.get(id)?.number ?? '?');
-			toastError(e);
-		}
+		await this.track(op.order, 'deps', async () => {
+			try {
+				await opal.procedures.steps.setDependencies({
+					id: this.procedureId,
+					stepId: op.order,
+					dependsOn: onIds
+				});
+			} catch (e) {
+				op.depends_on = before;
+				op.waiting_on_ops = before.map((id) => this.opById.get(id)?.number ?? '?');
+				throw e;
+			}
+		});
 	};
 
 	// ---------- images ----------
@@ -1005,6 +1010,7 @@ export class AuthorStore implements DocController {
 				this.savedAt = Date.now();
 				this.noteChanged();
 			} catch (e) {
+				this.refused = { stepId, error: e instanceof Error ? e.message : 'Save failed' };
 				toastError(e);
 			} finally {
 				this.jobs.delete(job.key);

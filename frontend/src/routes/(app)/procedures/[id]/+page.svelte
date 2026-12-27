@@ -217,6 +217,7 @@
 	procedureId={p.id}
 	{nextVersion}
 	unchanged={unpublished === false}
+	settle={() => editor?.settle() ?? Promise.resolve(null)}
 	onpublished={published}
 />
 <DetailsDialog
