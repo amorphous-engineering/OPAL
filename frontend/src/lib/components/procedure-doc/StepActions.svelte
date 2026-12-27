@@ -23,7 +23,9 @@
 		workable && !!a.sign && !!slot && isRoutine(step, op) && !isShort(step, op)
 	);
 	const canSkip = $derived(workable && !!a.skip && step.skip_blockers.length === 0);
-	const issueHref = $derived(isTerminal(step.status) ? undefined : a.issueHref?.(step));
+	// A draft redline is pencil: an issue on it would keep the draft from being changed or deleted.
+	const draft = $derived(!!op.redline && op.redline.released_at === null);
+	const issueHref = $derived(isTerminal(step.status) || draft ? undefined : a.issueHref?.(step));
 
 	let busy = $state(false);
 	let skipping = $state(false);

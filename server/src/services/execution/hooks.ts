@@ -286,7 +286,9 @@ const stepRow = (ctx: Pick<Ctx, 'db'>, id: number) => ctx.db.select().from(stepE
 
 issueHooks.resolveStep = (ctx, stepId) => {
 	const r = stepRow(ctx, stepId);
-	return r ? { executionId: r.executionId } : null;
+	if (!r) return null;
+	const draft = r.adhocStepId !== null && loadModel(ctx.db, r.executionId).byId.get(r.id)?.draft === true;
+	return { executionId: r.executionId, draft };
 };
 issueHooks.executionExists = (ctx, id) =>
 	ctx.db.select({ id: execution.id }).from(execution).where(eq(execution.id, id)).get() !== undefined;
@@ -328,7 +330,7 @@ issueHooks.freedSteps = (ctx, executionId, before, after) => {
 };
 
 issueHooks.stepOptions = (ctx, executionId): StepOption[] =>
-	loadModel(ctx.db, executionId).rows.map((r) => ({ id: r.id, label: r.number, title: r.title }));
+	loadModel(ctx.db, executionId).rows.filter((r) => !r.draft).map((r) => ({ id: r.id, label: r.number, title: r.title }));
 
 issueHooks.detailExtras = (ctx, i) => {
 	if (i.executionId === null) return { raisedOpOrder: null, risks: [], redlineOps: [] };

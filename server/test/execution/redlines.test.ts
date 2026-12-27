@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { and, eq } from 'drizzle-orm';
+import { auditLog, issue } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 async function withNc(t: Awaited<ReturnType<typeof setup>>, titles = ['A', 'B', 'C']) {
@@ -242,11 +244,34 @@ describe('redlines', () => {
 		expect(refused.status).toBe(409);
 	});
 
+	test('a step of a draft takes no issue, and an old one that holds nothing does not keep the draft', async () => {
+		const t = await setup();
+		const { e, nc } = await withNc(t);
+		const r = (await redline(t, e, nc.id)).json;
+		const step = await t.stepOf(e.id, '2R1.1');
+		expect((await t.nc(e.id, '2R1.1')).status).toBe(422);
+		expect((await t.nc(e.id, '3', { containment: 'step', containmentStepId: step })).status).toBe(422);
+		const other = (await t.nc(e.id, '3', { containment: 'advisory' })).json;
+		expect((await t.call('POST', `/issues/${other.id}/containment`, { containment: 'step', containmentStepId: step })).status).toBe(409);
+
+		// Releases before 2.0.1 took such an anchor. With the draft's own issue void, DELETE is the only way on.
+		t.db.update(issue).set({ raisedStepId: step }).where(eq(issue.id, other.id)).run();
+		await t.ok('POST', `/issues/${nc.id}/void`, { reason: 'Raised by mistake' });
+		expect((await t.call('DELETE', `/executions/${e.id}/redlines/${r.id}`)).status).toBe(200);
+		expect((await t.ok('GET', `/issues/${other.id}`)).raisedStepId).toBe(await t.stepOf(e.id, '2'));
+		const moved = t.db.select().from(auditLog).where(and(eq(auditLog.entity, 'issue'), eq(auditLog.entityId, other.id), eq(auditLog.op, 'execution.deleteRedline'))).all();
+		expect(moved).toHaveLength(1);
+		await t.complete(e.id, '1');
+		await t.complete(e.id, '2');
+	});
+
 	test('a draft is not rewritten under an issue anchored at one of its steps', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t, ['A', 'B', 'C']);
 		const r = (await redline(t, e, nc.id)).json;
-		const bound = (await t.nc(e.id, '3', { containment: 'step', containmentStepId: await t.stepOf(e.id, '2R1.1') })).json;
+		const bound = (await t.nc(e.id, '3', { containment: 'step' })).json;
+		// Releases before 2.0.1 took such an anchor.
+		t.db.update(issue).set({ containmentStepId: await t.stepOf(e.id, '2R1.1') }).where(eq(issue.id, bound.id)).run();
 		const body = { title: 'Rework bracket', steps: [{ title: 'Grind' }] };
 		const refused = await t.call('PUT', `/executions/${e.id}/redlines/${r.id}`, body);
 		expect(refused.status).toBe(409);

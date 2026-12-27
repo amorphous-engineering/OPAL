@@ -38,6 +38,7 @@ import {
 	workInterval
 } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
+import { blockingSql } from '../issues/state.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 
 const invalid = (field: string, message: string) => new OpalError(422, 'invalid_input', message, { [field]: message });
@@ -190,19 +191,18 @@ export function createRedline(
 }
 
 /**
- * Refuse to remove step rows that something refers to. Notes, labor, signatures, data, units and claims
- * hang off a step that is still `pending`, and an issue may be anchored there. The foreign keys would erase
- * the first and clear the second with no audit row, and a cleared anchor moves the hold of its issue.
- * Rule 7: a record that holds work is kept.
+ * Free step rows before they are removed, or refuse. Notes, labor, signatures, data, units and claims
+ * hang off a step that is still `pending`, and an issue from before 2.0.1 may be anchored there. The
+ * foreign keys would erase the first and clear the second with no audit row. An anchor that holds work
+ * would move its hold, so it refuses. Any other moves to the host step: nothing else could free the
+ * draft, and the draft gates its host. Rule 7: a record that holds work is kept.
  */
-function refuseRecorded(db: Db, verb: 'edit' | 'delete', rows: Row[]) {
+function freeSteps(ctx: Ctx, verb: 'edit' | 'delete', rows: Row[], hostId: number | null) {
+	const db = ctx.db;
 	const ids = rows.map((r) => r.id);
-	const anchored = db
-		.select({ n: issue.issueNumber })
-		.from(issue)
-		.where(or(inArray(issue.raisedStepId, ids), inArray(issue.containmentStepId, ids)))
-		.get();
-	if (anchored) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: ${anchored.n} is anchored at one of its steps`);
+	const anchored = or(inArray(issue.raisedStepId, ids), inArray(issue.containmentStepId, ids));
+	const holder = db.select({ n: issue.issueNumber }).from(issue).where(and(anchored, blockingSql)).get();
+	if (holder) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: ${holder.n} is anchored at one of its steps`);
 	const worked =
 		rows.some((r) => r.se.firstFocusedAt !== null || r.se.dataCaptured != null || r.se.startedAt !== null || r.se.skipReason !== null) ||
 		db.select({ id: stepNote.id }).from(stepNote).where(inArray(stepNote.stepExecutionId, ids)).get() ||
@@ -214,6 +214,10 @@ function refuseRecorded(db: Db, verb: 'edit' | 'delete', rows: Row[]) {
 		db.select({ id: executionUnit.id }).from(executionUnit).where(inArray(executionUnit.stepExecutionId, ids)).get() ||
 		db.select({ id: componentRemoval.id }).from(componentRemoval).where(inArray(componentRemoval.stepExecutionId, ids)).get();
 	if (worked) throw new OpalError(409, 'redline_started', `Cannot ${verb} redline op: work is recorded on it`);
+	const off = (at: number | null) => (at !== null && ids.includes(at) ? hostId : at);
+	for (const i of db.select().from(issue).where(anchored).all()) {
+		update(ctx, issue, i.id, { raisedStepId: off(i.raisedStepId), containmentStepId: off(i.containmentStepId) });
+	}
 }
 
 const releasedRefusal = (op: Row) => new OpalError(409, 'redline_released', `${op.number} is released; a released redline is pen`);
@@ -230,7 +234,7 @@ export function updateRedline(
 	checkKits(ctx, input.steps);
 	const strikes = checkStrikes(m, input.strikes ?? [], op.id);
 	const kids = m.children.get(op.id) ?? [];
-	refuseRecorded(ctx.db, 'edit', kids);
+	freeSteps(ctx, 'edit', kids, op.redline!.hostId);
 	for (const k of kids) remove(ctx, stepExecution, k.id);
 	for (const k of kids) remove(ctx, adhocStep, k.adhoc!.id);
 	const row = update(ctx, adhocStep, op.adhoc!.id, { title: input.title.trim(), strikes: strikes.length ? strikes : null });
@@ -309,7 +313,7 @@ export function deleteRedline(ctx: Ctx, input: { id: number; redlineId: number }
 		throw new OpalError(409, 'redline_started', 'Cannot delete redline op: op is no longer pending');
 	}
 	const stepIds = [op.id, ...kids.map((k) => k.id)];
-	refuseRecorded(ctx.db, 'delete', [op, ...kids]);
+	freeSteps(ctx, 'delete', [op, ...kids], op.redline!.hostId);
 	// Nothing records work now, so the rows below are empty drafts. Each goes through remove().
 	for (const id of stepIds) detachAll(ctx, { type: 'step_execution', id });
 	for (const id of stepIds) remove(ctx, stepExecution, id);

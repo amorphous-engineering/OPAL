@@ -39,8 +39,8 @@ export interface HoldChange {
 export interface IssueHooks {
 	/** Store the notification for each recipient. Null drops them. */
 	deliver: ((ctx: Ctx, n: IssueNotification) => void) | null;
-	/** Execution area: the step's execution, or null when the step does not exist. */
-	resolveStep: ((ctx: Ctx, stepId: number) => { executionId: number } | null) | null;
+	/** Execution area: the step's execution, and whether it is on a draft redline. Null when the step does not exist. */
+	resolveStep: ((ctx: Ctx, stepId: number) => { executionId: number; draft?: boolean } | null) | null;
 	/** Execution area: whether an execution exists. */
 	executionExists: ((ctx: Ctx, executionId: number) => boolean) | null;
 	/** Execution area: labels for the executions and steps issues point at. */

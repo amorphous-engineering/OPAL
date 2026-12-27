@@ -393,6 +393,9 @@ function checkExecution(ctx: Ctx, id: number | null | undefined) {
 		throw invalid('executionId', `Work order ${id} not found`);
 }
 
+/** A draft can be rewritten or deleted, and an anchor on it would keep it there for good. */
+const DRAFT_STEP = 'This step is on a draft redline, so it takes no issue. Use the step that the redline waits on';
+
 /**
  * A work order and its issues are in one project, so a hold shows on the project it stops. The work
  * order refuses to leave its issues behind, and this is the same rule from the issue.
@@ -424,6 +427,7 @@ function reconcileExecution(
 		if (stepId == null) continue;
 		const step = issueHooks.resolveStep(ctx, stepId);
 		if (!step) throw invalid(field, `Step ${stepId} not found`);
+		if (step.draft) throw invalid(field, DRAFT_STEP);
 		if (resolved === null) resolved = step.executionId;
 		else if (step.executionId !== resolved)
 			throw invalid(field, `Step ${stepId} belongs to a different work order than the issue`);
@@ -834,6 +838,7 @@ export function setContainment(
 		if (input.containmentStepId !== null && issueHooks.resolveStep) {
 			const step = issueHooks.resolveStep(ctx, input.containmentStepId);
 			if (!step) throw notFound('Step');
+			if (step.draft && input.containmentStepId !== r.containmentStepId) throw refuse(DRAFT_STEP);
 			if (r.executionId === null) {
 				checkProject(ctx, 'containmentStepId', r.projectId, step.executionId);
 				patch.executionId = step.executionId;
