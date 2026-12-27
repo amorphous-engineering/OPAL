@@ -244,6 +244,28 @@ describe('csv reports', () => {
 		registerExecutionReport(real);
 	});
 
+	test('a window with a bare to date covers that whole day', async () => {
+		const s = await setup();
+		await s.call('POST', '/issues', { title: 'Raised today' });
+		const day = (await s.call('GET', '/issues')).body.items[0].createdAt.slice(0, 10);
+		const total = async (query: string) => (await s.call('GET', `/reports/analytics/issues?${query}`)).body.totalIssues;
+		expect(await total(`from=${day}&to=${day}`)).toBe(1);
+		expect(await total(`to=${day}T00:00:00.000Z`)).toBe(0);
+		const before = new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+		expect(await total(`to=${before}`)).toBe(0);
+		const row = (at: string) => ({
+			id: 1, procedure: 'P', version: 1, workOrder: 'WO-1', status: 'cut', priority: null,
+			createdAt: at, startedAt: null, completedAt: null, stepsCompleted: 0, stepsTotal: 1
+		});
+		const real = registerExecutionReport(() => [row('2026-01-01T23:59:59.999Z'), row('2026-01-02T00:00:00.000Z')]);
+		try {
+			const m = (await s.call('GET', '/reports/analytics/executions?from=2026-01-01&to=2026-01-01')).body;
+			expect(m.totalExecutions).toBe(1);
+		} finally {
+			registerExecutionReport(real);
+		}
+	});
+
 	test('issue metrics: open splits into advisory, undispositioned and dispositioned', async () => {
 		const s = await setup();
 		await s.call('POST', '/issues', { title: 'A', issueType: 'anomaly', priority: 'high' });

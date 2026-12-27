@@ -24,10 +24,13 @@ function allPages<T>(page: (cursor: string | undefined) => { items: T[]; next: s
 	return rows;
 }
 
-/** A date or instant from a query string, as an ISO instant. A bare date is the start of that day (UTC). */
-function bound(v: string | undefined, name: string): string | undefined {
+/**
+ * A date or instant from a query string, as an ISO instant. A bare date covers its whole day (UTC), as
+ * in the audit list: `from` is its first instant and `to` its last.
+ */
+function bound(v: string | undefined, name: 'from' | 'to'): string | undefined {
 	if (!v) return undefined;
-	const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00.000Z` : v);
+	const ms = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T${name === 'to' ? '23:59:59.999' : '00:00:00.000'}Z` : v);
 	if (Number.isNaN(ms)) throw new OpalError(422, 'invalid_input', 'Invalid input', { [name]: 'must be ISO 8601' });
 	return new Date(ms).toISOString();
 }
