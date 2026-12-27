@@ -20,6 +20,9 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      newest: ${{ steps.newest.outputs.all }}
+      newest-of-major: ${{ steps.newest.outputs.major }}
+      newest-of-minor: ${{ steps.newest.outputs.minor }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -42,6 +45,28 @@ jobs:
             tag="$(git describe --tags --abbrev=0)"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # A run by hand starts on a branch, which can be ahead of the tag it names. What a version's
+      # assets hold is what its tag names, so a tag that does not exist stops the run here.
+      - name: Check out the tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: git checkout --detach "refs/tags/$TAG"
+
+      # latest, 2 and 2.0 name the highest release, not the one built last: a run by hand for an
+      # older tag must not move them back. A prerelease is never the highest.
+      - name: Compare the tag with the other releases
+        id: newest
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          highest() { git tag --list "$1" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
+          is_highest() { if [ "$TAG" = "$(highest "$1")" ]; then echo true; else echo false; fi; }
+          {
+            echo "all=$(is_highest 'v*')"
+            echo "major=$(is_highest "${TAG%%.*}.*")"
+            echo "minor=$(is_highest "${TAG%.*}.*")"
+          } >> "$GITHUB_OUTPUT"
 
       # The pnpm version comes from packageManager in package.json. Naming one here as well
       # makes the action refuse to run.
@@ -97,6 +122,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          NEWEST: ${{ steps.newest.outputs.all }}
         run: |
           tag="$TAG"
           if gh release view "$tag" >/dev/null 2>&1; then
@@ -108,13 +134,13 @@ jobs:
             # Latest mark, which is what the installers give by default.
             case "$tag" in
               *-*) gh release create "$tag" release-assets/* --generate-notes --prerelease --latest=false ;;
-              *)   gh release create "$tag" release-assets/* --generate-notes --latest ;;
+              *)   gh release create "$tag" release-assets/* --generate-notes --latest="$NEWEST" ;;
             esac
           fi
 
   # The container image is built from the same binaries the release holds, so it carries exactly
   # what the installers download. A prerelease gets only its own tag; a release also moves
-  # 2.0, 2 and latest.
+  # 2.0, 2 and latest, each only when it is the highest release of its kind.
   image:
     needs: release
     runs-on: ubuntu-latest
@@ -123,6 +149,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ needs.release.outputs.tag }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -144,9 +172,9 @@ jobs:
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release.outputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.tag }}
-            type=semver,pattern={{major}},value=${{ needs.release.outputs.tag }}
-            type=raw,value=latest,enable=${{ !contains(needs.release.outputs.tag, '-') }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release.outputs.tag }},enable=${{ needs.release.outputs.newest-of-minor }}
+            type=semver,pattern={{major}},value=${{ needs.release.outputs.tag }},enable=${{ needs.release.outputs.newest-of-major }}
+            type=raw,value=latest,enable=${{ needs.release.outputs.newest }}
           labels: |
             org.opencontainers.image.title=OPAL
             org.opencontainers.image.description=Operations, procedures, assets and logistics for small hardware teams
