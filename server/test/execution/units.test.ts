@@ -299,6 +299,23 @@ describe('work on a unit that already exists', () => {
 		expect(installed[0]).toMatchObject({ opalNumber: lot.opalNumber, quantity: '2', serialized: false });
 	});
 
+	test('a completed step still installs its line into the unit that the order named', async () => {
+		const t = await setup();
+		const r = await unit(t, 'Rocket');
+		const g = await t.part('GSE box');
+		const oring = await t.bulk('O-ring');
+		const lot = await t.stock(oring.id, '10', 'BIN');
+		const e = await t.cut(await launchOps(t, r.part.id, g.id, oring.id));
+		await t.complete(e.id, '2');
+		const fly = await t.stepOf(e.id, '2');
+		const install = () => t.call('POST', `/executions/${e.id}/steps/${fly}/consume`, { items: [{ stockId: lot.id, quantity: '2', into: 'rocket' }] });
+		expect((await install()).status).toBe(409);
+		await bind(t, e.id, '1', { slot: 'rocket', stockId: r.stock.id });
+		expect((await install()).status).toBe(200);
+		const moves = t.db.select().from(stockMove).where(eq(stockMove.executionId, e.id)).all();
+		expect(moves.map((m) => [m.stepExecutionId, m.intoStockId])).toEqual([[fly, r.stock.id]]);
+	});
+
 	test('a removed serialized component goes back to stock under its own OPAL number', async () => {
 		const t = await setup();
 		const r = await unit(t, 'Rocket');

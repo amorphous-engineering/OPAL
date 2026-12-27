@@ -348,10 +348,8 @@ export function reconcile(db: Db, m: Model) {
 	for (const c of rows) {
 		if (returned.has(c.id)) continue;
 		const at = `${c.stepId}:${c.partId}`;
-		if (struck.has(at)) {
-			consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));
-			continue;
-		}
+		consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));
+		if (struck.has(at)) continue;
 		consumed.set(c.partId, (consumed.get(c.partId) ?? 0) + parseQty(c.quantity));
 	}
 	const entered = enteredContingencies(m, rows);
@@ -364,7 +362,10 @@ export function reconcile(db: Db, m: Model) {
 		if (r.draft || (op.isContingency && !entered.has(op.id))) continue;
 		for (const k of r.kit) {
 			if (k.usage !== 'consume' || struck.has(`${r.id}:${k.partId}`)) continue;
-			add(k.partId, k.quantity);
+			// A skipped step asks for no more than what was drawn there before the skip.
+			const drawn = Math.min(consumedAt.get(`${r.id}:${k.partId}`) ?? 0, parseQty(k.quantity));
+			if (r.se.status === 'skipped' && !drawn) continue;
+			add(k.partId, r.se.status === 'skipped' ? formatQty(drawn as Qty) : k.quantity);
 			if (r.adhoc && !addedBy.has(k.partId)) addedBy.set(k.partId, op.number);
 		}
 	}

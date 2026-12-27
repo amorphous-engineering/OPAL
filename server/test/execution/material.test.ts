@@ -198,6 +198,49 @@ describe('kit and consumption', () => {
 		expect(await left(screw.id)).toBe('0');
 	});
 
+	/** Two OPs: the first plans 3 plates at the step, and the second keeps the order open. */
+	async function platesAtStep(t: Awaited<ReturnType<typeof setup>>) {
+		const plate = await t.bulk('Plate');
+		const p = await t.proc('Plates');
+		const a = await t.step(p.id, 'Install');
+		await t.step(p.id, 'Close');
+		await t.ok('POST', `/procedures/${p.id}/steps/${a.id}/kit`, { partId: plate.id, quantity: '3' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		return { plate, e, s1: await t.stepOf(e.id, '1'), lot: await t.stock(plate.id, '10') };
+	}
+
+	test('a completed step takes its missing parts while the order is open, and they are booked at that step', async () => {
+		const t = await setup();
+		const { plate, e, s1, lot } = await platesAtStep(t);
+		const draw = (quantity: string) => t.call('POST', `/executions/${e.id}/steps/${s1}/consume`, { items: [{ stockId: lot.id, quantity }] });
+		await draw('1');
+		expect((await t.complete(e.id, '1')).status).toBe(200);
+		expect((await draw('2')).status).toBe(200);
+		const moves = t.db.select().from(stockMove).where(eq(stockMove.executionId, e.id)).all();
+		expect(moves.map((m) => [m.qty, m.stepExecutionId])).toEqual([[-10000, s1], [-20000, s1]]);
+		const d = await t.doc(e.id);
+		expect(d.ops[0].step).toMatchObject({ status: 'completed', consumptions: [{ quantity: '1' }, { quantity: '2' }] });
+		expect(d.consumptions.map((c: any) => c.stepNumber)).toEqual(['1', '1']);
+		expect(d.kit.items).toEqual([expect.objectContaining({ partId: plate.id, qtyRequired: '3', qtyConsumed: '3', qtyKitLeft: '0', variance: '0' })]);
+		await t.complete(e.id, '2');
+		expect((await draw('1')).status).toBe(409);
+	});
+
+	test('a skipped step asks for no parts, and what was drawn before the skip stays planned', async () => {
+		const t = await setup();
+		const unused = await platesAtStep(t);
+		await t.skip(unused.e.id, '1');
+		let kit = (await t.doc(unused.e.id)).kit;
+		expect([kit.items, kit.unplanned]).toEqual([[], []]);
+		const part = await platesAtStep(t);
+		await t.ok('POST', `/executions/${part.e.id}/steps/${part.s1}/consume`, { items: [{ stockId: part.lot.id, quantity: '1' }] });
+		await t.skip(part.e.id, '1');
+		kit = (await t.doc(part.e.id)).kit;
+		expect(kit.items).toEqual([expect.objectContaining({ partId: part.plate.id, qtyRequired: '1', qtyConsumed: '1', variance: '0' })]);
+		expect(kit.unplanned).toEqual([]);
+	});
+
 	test('the document hides material when there is none', async () => {
 		const t = await setup();
 		const e = await t.cut(await t.published(['A']));
