@@ -43,7 +43,8 @@
 			stroke="#000"
 			stroke-width="1"
 		/>
-		{#each [lo, lo + span / 2, hi] as tick (tick)}
+		<!-- Keyed by position: one point, or equal values, give the same tick twice. -->
+		{#each [lo, lo + span / 2, hi] as tick, i (i)}
 			<line
 				x1={pad.l}
 				x2={W - pad.r}
@@ -62,7 +63,7 @@
 			stroke-width="1.5"
 			points={data.map((d) => `${x(d.t)},${y(d.v)}`).join(' ')}
 		/>
-		{#each data as d (d.t)}
+		{#each data as d, i (i)}
 			<circle cx={x(d.t)} cy={y(d.v)} r="2.5" fill="#000" />
 		{/each}
 		<text x={pad.l} y={H - 8} font-size="10" font-family="monospace">{iso(t0)}</text>
