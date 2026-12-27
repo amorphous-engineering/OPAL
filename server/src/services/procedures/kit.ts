@@ -15,6 +15,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { bomLine, kitItem, part, procedureOutput } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
+import { MAX_SERIAL_UNITS_PER_RECEIVE } from '../inventory/records.ts';
 import { draftRow, presentKit, presentOutput, presentOutputs, procedureKitRows, procedureRow, stepRow } from './draft.ts';
 import { invalid } from './steps.ts';
 import { checkInto } from './units.ts';
@@ -123,13 +124,28 @@ export function listOutputs(ctx: Ctx, procedureId: number): ProcedureOutput[] {
 }
 
 /**
+ * The stock records an output makes, as the quantity of each. A serialized unit is one record, so a
+ * serialized output plans whole units. Lot and bulk output is one record of any quantity.
+ */
+export function outputRecords(p: Pick<typeof part.$inferSelect, 'trackingType' | 'internalPn'>, quantity: Qty): Qty[] {
+	if (p.trackingType !== 'serialized') return [quantity];
+	const units = quantity / QTY_SCALE;
+	if (!Number.isInteger(units) || units > MAX_SERIAL_UNITS_PER_RECEIVE) {
+		const message = `${p.internalPn} is serialized: an output is 1 to ${MAX_SERIAL_UNITS_PER_RECEIVE} whole units`;
+		throw invalid('invalid_input', message, { quantity: message });
+	}
+	return Array.from({ length: units }, () => QTY_SCALE as Qty);
+}
+
+/**
  * Add a produced part. Its first-level BOM, times the quantity, joins the procedure kit: a
  * component already in the kit gains the quantity.
  */
 export function addOutput(ctx: Ctx, procedureId: number, partId: number, quantity: string): ProcedureOutput {
 	draftRow(ctx.db, procedureId);
-	requirePart(ctx, partId);
+	const p = requirePart(ctx, partId);
 	const qty = positive(quantity);
+	outputRecords(p, qty);
 	const dup = ctx.db
 		.select({ id: procedureOutput.id })
 		.from(procedureOutput)
@@ -163,8 +179,9 @@ function outputRow(ctx: Ctx, procedureId: number, outputId: number) {
 
 export function updateOutput(ctx: Ctx, procedureId: number, outputId: number, quantity: string): ProcedureOutput {
 	draftRow(ctx.db, procedureId);
-	outputRow(ctx, procedureId, outputId);
-	return presentOutput(ctx, update(ctx, procedureOutput, outputId, { quantity: positive(quantity) }));
+	const qty = positive(quantity);
+	outputRecords(requirePart(ctx, outputRow(ctx, procedureId, outputId).partId), qty);
+	return presentOutput(ctx, update(ctx, procedureOutput, outputId, { quantity: qty }));
 }
 
 export function removeOutput(ctx: Ctx, procedureId: number, outputId: number): void {

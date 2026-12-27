@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { stockMove } from '../../src/db/schema/index.ts';
+import { executionOutput, stockMove } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 async function kitted(t: Awaited<ReturnType<typeof setup>>) {
@@ -173,6 +173,60 @@ describe('production and finalize', () => {
 		expect(JSON.stringify(gen)).toContain(comp.internalPn);
 		const again = await t.call('POST', `/executions/${e.id}/finalize`, { location: 'Dock' });
 		expect(again.status).toBe(409);
+	});
+});
+
+describe('a build of several serialized units', () => {
+	async function pair(t: Awaited<ReturnType<typeof setup>>) {
+		const fin = await t.part('Fin');
+		const p = await t.proc('Build fins', { procedureType: 'build' });
+		await t.step(p.id, 'Assemble');
+		await t.ok('POST', `/procedures/${p.id}/outputs`, { partId: fin.id, quantity: '2' });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		return { fin, pid: p.id as number };
+	}
+
+	test('the cut reserves one record for each unit, as the preview shows, and finalize books each one', async () => {
+		const t = await setup();
+		const { pid } = await pair(t);
+		const pv = await t.ok('GET', `/executions/preview?procedureId=${pid}&quantity=2`);
+		expect(pv.outputs[0]).toMatchObject({ quantityEach: '2', serials: ['001', '002', '003', '004'] });
+		const e = await t.cut(pid);
+		const planned = await t.ok('GET', `/executions/${e.id}/productions`);
+		expect(planned.map((x: any) => [x.serialNumber, x.quantity, x.status])).toEqual([['001', '1', 'planned'], ['002', '1', 'planned']]);
+		await t.complete(e.id, '1');
+		const f = await t.ok('POST', `/executions/${e.id}/finalize`, { location: 'Dock' });
+		expect(f.productions.map((x: any) => [x.serialNumber, x.quantity, x.status])).toEqual([['001', '1', 'completed'], ['002', '1', 'completed']]);
+		expect((await t.doc(e.id)).canFinalize).toBe(false);
+	});
+
+	test('one cut makes at most 500 serialized units over all its work orders', async () => {
+		const t = await setup();
+		const { pid } = await pair(t);
+		const e = await t.ok('GET', `/procedures/${pid}/outputs`);
+		await t.ok('PATCH', `/procedures/${pid}/outputs/${e[0].id}`, { quantity: '6' });
+		await t.ok('POST', `/procedures/${pid}/publish`, {});
+		for (const r of [
+			await t.call('GET', `/executions/preview?procedureId=${pid}&quantity=84`),
+			await t.call('POST', '/executions', { procedureId: pid, quantity: 84 })
+		]) {
+			expect(r.status).toBe(422);
+			expect(r.json.fields.quantity).toContain('504');
+		}
+		expect((await t.ok('GET', '/executions')).total).toBe(0);
+		expect((await t.ok('GET', `/executions/preview?procedureId=${pid}&quantity=83`)).outputs[0].serials).toHaveLength(498);
+	});
+
+	test('an order that an older release cut with one record for both units still finalizes', async () => {
+		const t = await setup();
+		const { fin, pid } = await pair(t);
+		const e = await t.cut(pid);
+		const [first, second] = t.db.select().from(executionOutput).where(eq(executionOutput.executionId, e.id)).all();
+		t.db.delete(executionOutput).where(eq(executionOutput.id, second!.id)).run();
+		t.db.update(executionOutput).set({ quantity: 20000 }).where(eq(executionOutput.id, first!.id)).run();
+		await t.complete(e.id, '1');
+		const f = await t.ok('POST', `/executions/${e.id}/finalize`, { location: 'Dock' });
+		expect(f.productions.map((x: any) => [x.partId, x.quantity, x.status])).toEqual([[fin.id, '1', 'completed'], [fin.id, '1', 'completed']]);
 	});
 });
 

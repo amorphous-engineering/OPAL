@@ -16,9 +16,11 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { executionOutput, part, stockMove, stockRecord } from '../../db/schema/index.ts';
-import { update } from '../../write.ts';
-import { balancesForPart, consumeStock, produceStock } from '../inventory/index.ts';
+import { insert, update } from '../../write.ts';
+import { nextSerial } from '../designators.ts';
+import { balancesForPart, consumeStock, createStockRecord, produceStock } from '../inventory/index.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
+import { outputRecords } from '../procedures/kit.ts';
 import { getRow, isActive, loadModel, type Model, opRowOf, type Row } from './model.ts';
 import { intoStockOf } from './units.ts';
 
@@ -162,6 +164,18 @@ export function consume(ctx: Ctx, input: { id: number; stepId?: number; items: L
 // ---------------------------------------------------------------- production
 
 type OutputPlan = typeof executionOutput.$inferSelect;
+
+/** Reserve the record a build will book its output on: an OPAL number and a serial, with nothing on hand. */
+export function reserveOutput(ctx: Ctx, exec: { id: number; woNumber: string }, p: typeof part.$inferSelect, quantity: Qty): OutputPlan {
+	const stock = createStockRecord(ctx, {
+		partId: p.id,
+		location: '',
+		lotNumber: exec.woNumber,
+		serialNumber: nextSerial(ctx, p.internalPn),
+		sourceType: 'production'
+	});
+	return insert(ctx, executionOutput, { executionId: exec.id, stockId: stock.id, quantity });
+}
 
 function produceMoves(db: Db, executionId: number) {
 	return db
@@ -369,10 +383,26 @@ export function unbooked(db: Db, executionId: number): OutputPlan[] {
 		.filter((p) => !booked.has(p.stockId));
 }
 
+/**
+ * One plan per unit. Releases up to 2.0.0 reserved a single record for several serialized units,
+ * which finalize cannot book, so the units with no record get theirs here.
+ */
+function perUnit(ctx: Ctx, m: Model, plan: OutputPlan): OutputPlan[] {
+	const { p } = ctx.db
+		.select({ p: part })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(eq(stockRecord.id, plan.stockId))
+		.get()!;
+	const [first, ...rest] = outputRecords(p, plan.quantity as Qty);
+	if (!rest.length) return [plan];
+	return [update(ctx, executionOutput, plan.id, { quantity: first }), ...rest.map((q) => reserveOutput(ctx, m.exec, p, q))];
+}
+
 export function finalize(ctx: Ctx, input: { id: number; location: string; notes?: string | null }) {
 	const m = loadModel(ctx.db, input.id);
 	if (m.exec.status !== 'completed') throw new OpalError(409, 'not_completed', 'Execution must be completed before finalizing production');
-	const plans = unbooked(ctx.db, input.id);
+	const plans = unbooked(ctx.db, input.id).flatMap((p) => perUnit(ctx, m, p));
 	if (!plans.length) throw new OpalError(409, 'nothing_to_finalize', 'No planned production to finalize');
 	// Components: consume moves of this execution not yet linked to an assembly. A move links to
 	// one assembly only, so with several outputs the components go to the first.

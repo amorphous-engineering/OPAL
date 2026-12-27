@@ -20,7 +20,6 @@ import {
 	designatorSequence,
 	execution,
 	executionClosure,
-	executionOutput,
 	executionParticipant,
 	issue,
 	part,
@@ -31,15 +30,17 @@ import {
 	stockMove
 } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
-import { nextDesignator, nextSerial } from '../designators.ts';
-import { createStockRecord, onHandByPart } from '../inventory/index.ts';
+import { nextDesignator } from '../designators.ts';
+import { MAX_SERIAL_UNITS_PER_RECEIVE, onHandByPart } from '../inventory/index.ts';
 import { blockingSql } from '../issues/state.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
 import { publish } from '../platform/index.ts';
 import { procedureRow } from '../procedures/draft.ts';
+import { outputRecords } from '../procedures/kit.ts';
 import { versionForExecution } from '../procedures/versions.ts';
 import { holdState } from './holds.ts';
+import { reserveOutput } from './material.ts';
 import { claimsFor } from './presence.ts';
 import { type ExecutionRow, type Model, executionRow, isActive, loadModel, progress } from './model.ts';
 import { stepStates, userNames } from './present.ts';
@@ -282,6 +283,21 @@ function peekSerials(db: Db, partNumber: string, n: number): string[] {
 	return Array.from({ length: n }, (_, i) => String(last + i + 1).padStart(3, '0'));
 }
 
+/** One cut is one write transaction, so all its work orders together reserve no more units than a receive. */
+function checkCutUnits(db: Db, outputs: { partId: number; quantity: string }[], quantity: number): void {
+	const ids = outputs.map((o) => o.partId);
+	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
+	let units = 0;
+	for (const o of outputs) {
+		const p = parts.get(o.partId);
+		if (p?.trackingType === 'serialized') units += quantity * outputRecords(p, parseQty(o.quantity)).length;
+	}
+	if (units > MAX_SERIAL_UNITS_PER_RECEIVE) {
+		const message = `This cut makes ${units} serialized units and one cut makes at most ${MAX_SERIAL_UNITS_PER_RECEIVE}: cut fewer work orders at a time`;
+		throw new OpalError(422, 'invalid_input', message, { quantity: message });
+	}
+}
+
 export function previewCut(
 	ctx: Pick<Ctx, 'db'>,
 	input: { procedureId: number; versionId?: number; quantity: number }
@@ -332,16 +348,18 @@ export function previewCut(
 	const stepKit = [...agg.values()]
 		.sort((a, b) => a.partId - b.partId || a.usage.localeCompare(b.usage))
 		.map((a) => line(a.partId, a.per as Qty, (a.usage === 'consume' ? a.per * input.quantity : a.per) as Qty, a.usage));
-	const outputs =
-		snap.procedure.procedureType === 'build'
-			? snap.outputs.map((o) => ({
-					partId: o.partId,
-					partNumber: parts.get(o.partId)!.internalPn,
-					partName: parts.get(o.partId)!.name,
-					quantityEach: o.quantity,
-					serials: peekSerials(ctx.db, parts.get(o.partId)!.internalPn, input.quantity)
-				}))
-			: [];
+	const planned = snap.procedure.procedureType === 'build' ? snap.outputs : [];
+	checkCutUnits(ctx.db, planned, input.quantity);
+	const outputs = planned.map((o) => {
+		const p = parts.get(o.partId)!;
+		return {
+			partId: o.partId,
+			partNumber: p.internalPn,
+			partName: p.name,
+			quantityEach: o.quantity,
+			serials: peekSerials(ctx.db, p.internalPn, input.quantity * outputRecords(p, parseQty(o.quantity)).length)
+		};
+	});
 	return {
 		procedureId: proc.id,
 		procedureNumber: proc.templateNumber,
@@ -382,6 +400,7 @@ export function createExecutions(
 	// An as-built allocation is a physical reference: draft output parts block the whole cut.
 	const outputs = snap.procedure.procedureType === 'build' ? snap.outputs : [];
 	ensurePartsActive(ctx, outputs.map((o) => o.partId), `${proc.name} as-built allocation`);
+	checkCutUnits(ctx.db, outputs, input.quantity);
 
 	const ids: number[] = [];
 	for (let n = 0; n < input.quantity; n++) {
@@ -403,14 +422,7 @@ export function createExecutions(
 		for (const o of outputs) {
 			const p = ctx.db.select().from(part).where(eq(part.id, o.partId)).get();
 			if (!p) continue;
-			const stock = createStockRecord(ctx, {
-				partId: p.id,
-				location: '',
-				lotNumber: woNumber,
-				serialNumber: nextSerial(ctx, p.internalPn),
-				sourceType: 'production'
-			});
-			insert(ctx, executionOutput, { executionId: e.id, stockId: stock.id, quantity: parseQty(o.quantity) });
+			for (const q of outputRecords(p, parseQty(o.quantity))) reserveOutput(ctx, e, p, q);
 		}
 		ids.push(e.id);
 	}
