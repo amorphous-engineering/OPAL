@@ -191,23 +191,26 @@
 		<PluginPanels slot="part.side" recordId={part.id} number={part.internalPn} />
 		<ExternalLinks entityType="part" entityId={part.id} />
 	</div>
-	<div class="grid min-w-0 grid-cols-1 gap-3">
-		<BomSection {detail} {editing} />
-		<StockSection {detail} records={data.stock} />
-		<TestsSection partId={part.id} templates={data.tests} {editing} />
-		<SuppliersSection {detail} entries={data.suppliers} {editing} />
-		<PoLinesSection {detail} lines={data.poLines} />
-		<WhereUsedSection {detail} />
-		<ProcedureUseSection uses={data.procedureUse} />
-		<ConsumedSection items={data.consumed.items} total={data.consumed.total} />
-		<!-- added by requirements -->
-		<PartRequirementsSection
-			partId={part.id}
-			partNumber={part.internalPn}
-			version={part.updatedAt}
-		/>
-		<BomSection {detail} view="tree" />
-	</div>
+	<!-- Re-created per part, so a line typed on one part is never added to the next. -->
+	{#key part.id}
+		<div class="grid min-w-0 grid-cols-1 gap-3">
+			<BomSection {detail} {editing} />
+			<StockSection {detail} records={data.stock} />
+			<TestsSection partId={part.id} templates={data.tests} {editing} />
+			<SuppliersSection {detail} entries={data.suppliers} {editing} />
+			<PoLinesSection {detail} lines={data.poLines} />
+			<WhereUsedSection {detail} />
+			<ProcedureUseSection uses={data.procedureUse} />
+			<ConsumedSection items={data.consumed.items} total={data.consumed.total} />
+			<!-- added by requirements -->
+			<PartRequirementsSection
+				partId={part.id}
+				partNumber={part.internalPn}
+				version={part.updatedAt}
+			/>
+			<BomSection {detail} view="tree" />
+		</div>
+	{/key}
 </div>
 <div class="px-4 pb-4">
 	<HistorySection partId={part.id} version={part.updatedAt} />
