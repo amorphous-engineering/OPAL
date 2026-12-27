@@ -45,8 +45,8 @@
 	const extra = $derived(Object.entries(meta).filter(([k]) => !known.has(k)));
 
 	function show(v: unknown): string | null {
-		if (v === null || v === undefined || v === '' || v === false) return null;
-		if (v === true) return 'YES';
+		if (v === null || v === undefined || v === '') return null;
+		if (typeof v === 'boolean') return v ? 'YES' : 'NO';
 		return typeof v === 'object' ? JSON.stringify(v) : String(v);
 	}
 
