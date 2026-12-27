@@ -292,6 +292,26 @@ describe('dispositions', () => {
 		expect(again.body.message).toContain('terminal');
 	});
 
+	test('a risk is not realized as a void issue, and another issue takes its place', async () => {
+		const t = await setup();
+		const voidIt = (id: number) => t.call('POST', `/issues/${id}/void`, { reason: 'raised by mistake' });
+		const r = await t.mk();
+		const i = await t.mkIssue('Mistake');
+		await voidIt(i.id);
+		const x = await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized', realizedIssueId: i.id });
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain('is void');
+
+		const spawn = (title: string) => t.call('POST', `/risks/${r.id}/issues/spawn`, { role: 'realized', title });
+		const first = (await spawn('It leaked')).body.realizedIssueId;
+		await voidIt(first);
+		expect((await t.call('GET', `/risks/${r.id}/disposition-check?target=realized`)).body.blockers[0]).toContain('is void');
+		expect((await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized' })).status).toBe(409);
+		const second = (await spawn('It leaked at the seat')).body.realizedIssueId;
+		expect(second).not.toBe(first);
+		expect((await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'realized' })).status).toBe(200);
+	});
+
 	test('an unknown realized issue is a 404 and changes nothing', async () => {
 		const t = await setup();
 		const r = await t.mk();

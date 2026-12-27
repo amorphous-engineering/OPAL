@@ -52,10 +52,12 @@ export function spawnIssue(
 	requireAddable(r);
 	if (input.role === 'realized' && r.realizedIssueId !== null) {
 		const existing = loadIssue(ctx, r.realizedIssueId);
-		throw conflict(
-			'already_realized',
-			`already realized as ${existing.issueNumber}: spawning again would orphan it`
-		);
+		// A void issue was raised by mistake, so nothing is orphaned when the pointer leaves it.
+		if (existing.status !== 'void')
+			throw conflict(
+				'already_realized',
+				`already realized as ${existing.issueNumber}: spawning again would orphan it`
+			);
 	}
 	const created = createIssue(ctx, {
 		projectId: r.projectId, // added by projects

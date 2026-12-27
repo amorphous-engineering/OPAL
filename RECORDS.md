@@ -137,7 +137,7 @@ No other record can own a file. A new record type gets files by declaring its ru
 
 - History on the page shows every change to score, disposition or statement: old, new, who, when, and the note if one was given. CORRECT RECORD shows every field it changed, in the same way.
 - A score change never withdraws an acceptance as a side effect. Withdraw first, then change the score.
-- Realizing a risk is a commit, so it takes a person. An agent may prepare it by linking the issue. Realizing an accepted risk also needs a reason.
+- Realizing a risk is a commit, so it takes a person. An agent may prepare it by linking the issue. Realizing an accepted risk also needs a reason. The issue cannot be a void one.
 - Reopening a closed risk that was accepted voids that acceptance, the same as withdrawing it. The stamps stay as the last acceptance, and accepting again is a new signature.
 - A realized risk stays locked, with CORRECT RECORD as the deliberate way out. It does not change the rationale of a signed acceptance. This is the owner's decision, not a standard's: NASA and DoD guidance hands a realized risk to the issue process and is silent on editing.
 

@@ -58,6 +58,10 @@
 			return true;
 		});
 	});
+	/** A void issue cannot carry the departure, so the page asks for another one. */
+	const realizedVoid = $derived(
+		target === 'realized' && !!check?.blockers.some((b) => b.includes('is void'))
+	);
 	const missing = $derived.by(() => {
 		const m: string[] = [];
 		if (target === 'watch') {
@@ -152,7 +156,7 @@
 			</div>
 		</div>
 	{:else if target === 'realized'}
-		{#if risk.realizedIssueNumber}
+		{#if risk.realizedIssueNumber && !realizedVoid}
 			<p class="font-mono text-xs">
 				Realized issue <a class="text-info hover:underline" href={`/issues/${risk.realizedIssueId}`}
 					>{risk.realizedIssueNumber}</a
@@ -188,7 +192,7 @@
 				<EntityPicker
 					label="PICK ISSUE"
 					placeholder="Search issues"
-					search={searchIssues}
+					search={(q) => searchIssues(q, { skipVoid: true })}
 					onpick={(o) => (picked = { id: o.value, label: o.label })}
 				/>
 			</div>

@@ -83,12 +83,19 @@ export function dispositionBlockers(
 		case 'closed':
 			if (blank(note)) out.push('closing requires a one-line close note');
 			break;
-		case 'realized':
-			if (r.realizedIssueId === null)
+		case 'realized': {
+			const to =
+				r.realizedIssueId === null
+					? undefined
+					: ctx.db.select().from(issue).where(eq(issue.id, r.realizedIssueId)).get();
+			if (!to)
 				out.push(
 					'realized requires a linked issue: the departure happened; its afterlife is a problem record'
 				);
+			else if (to.status === 'void')
+				out.push(`realized requires a linked issue that stands: ${to.issueNumber} is void`);
 			break;
+		}
 	}
 	return out;
 }
