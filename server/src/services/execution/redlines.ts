@@ -41,6 +41,7 @@ const invalid = (field: string, message: string) => new OpalError(422, 'invalid_
 import { detachAll } from '../platform/index.ts';
 import { type Model, type Row, isActive, isTerminal, loadModel, opRowOf } from './model.ts';
 import { stepState } from './present.ts';
+import { checkCompletion } from './steps.ts';
 import { checkDataFields } from '../procedures/steps.ts';
 
 function present(db: Db, m: Model, op: Row): Redline {
@@ -290,5 +291,7 @@ export function deleteRedline(ctx: Ctx, input: { id: number; redlineId: number }
 	for (const id of stepIds) remove(ctx, stepExecution, id);
 	for (const k of kids) remove(ctx, adhocStep, k.adhoc!.id);
 	remove(ctx, adhocStep, op.adhoc!.id);
+	// The draft may have been the last thing the order waited on.
+	checkCompletion(ctx, input.id);
 	return { ok: true };
 }

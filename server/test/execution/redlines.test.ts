@@ -107,6 +107,18 @@ describe('redlines', () => {
 		expect((await t.call('DELETE', `/executions/${e.id}/redlines/9999`)).status).toBe(404);
 	});
 
+	test('deleting the draft that was the last open work completes the work order', async () => {
+		const t = await setup();
+		const e = await t.cut(await t.published(['A', 'B']));
+		await t.complete(e.id, '1');
+		const nc = (await t.nc(e.id, '1', { containment: 'advisory' })).json;
+		const r = (await redline(t, e, nc.id)).json;
+		await t.complete(e.id, '2');
+		expect((await t.get(e.id)).status).toBe('in_work');
+		await t.ok('DELETE', `/executions/${e.id}/redlines/${r.id}`);
+		expect((await t.get(e.id)).status).toBe('completed');
+	});
+
 	test('the floor cannot claim, note or complete a draft redline', async () => {
 		const t = await setup();
 		const { e, nc } = await withNc(t, ['A', 'B']);
