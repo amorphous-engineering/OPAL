@@ -741,7 +741,12 @@ export class ExecutionStore implements DocController {
 		},
 		addNote: async (step, body, files = []) => {
 			try {
-				const note = await opal.execution.addNote({ id: this.id, stepId: step.order, body });
+				const note = await opal.execution.addNote({
+					id: this.id,
+					stepId: step.order,
+					// A note needs words. With files alone, their names are the words.
+					body: body || files.map((f) => f.name).join(', ')
+				});
 				for (const file of files) {
 					const fd = new FormData();
 					fd.append('file', file);
