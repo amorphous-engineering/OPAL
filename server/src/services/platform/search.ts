@@ -17,14 +17,15 @@
  * step. Drizzle does not model virtual tables, so the DDL is not in the
  * schema: `ftsStatements()` lists it for the lead's migrations, and
  * `ensureFts(db)` applies it directly (tests). Both are idempotent.
- * Queries shorter than three characters, and databases without the index,
- * fall back to LIKE.
+ * Queries shorter than three characters, queries that read as a sequence number,
+ * and databases without the index, fall back to LIKE.
  */
-import type { SearchHit } from '@opal/shared';
-import { getTableName, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import { STORED_DIGITS, type SearchHit } from '@opal/shared';
+import { getTableName, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
+import { numbersFor } from '../org/project.ts';
 
 type AnyTable = SQLiteTable & { id: SQLiteColumn; $inferSelect: any };
 
@@ -109,13 +110,36 @@ export function ensureFts(db: Db): void {
 
 // --------------------------------------------------------------------- query
 
+const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const contains = (c: SQLiteColumn | SQL, text: string) => sql`${c} LIKE ${`%${escapeLike(text)}%`} ESCAPE '\\'`;
+const HOLDS_STORED_NUMBER = `*${'[0-9]'.repeat(STORED_DIGITS)}*`;
+
+/**
+ * The search condition of every list: one of the columns contains the text a person typed, with
+ * `%` and `_` as plain characters. Undefined for blank text, which leaves the list whole.
+ *
+ * Text that reads as a sequence number is looked for in its stored form, and as typed too: a
+ * drill can be called T-10 and a location T-12. The typed form does not count inside a stored
+ * number, where `WO-00` is the start of WO-0100 as well.
+ */
+export function textMatch(db: Db, q: string | null | undefined, ...columns: (SQLiteColumn | SQL)[]): SQL | undefined {
+	const typed = q?.trim();
+	if (!typed) return undefined;
+	const stored = numbersFor(db).search(typed);
+	if (stored === typed) return or(...columns.map((c) => contains(c, typed)));
+	return or(...columns.flatMap((c) => [contains(c, stored), sql`(${contains(c, typed)} AND ${c} NOT GLOB ${HOLDS_STORED_NUMBER})`]));
+}
+
 function matchIds(db: Db, s: Searchable, q: string, limit: number): number[] | null {
 	// A quoted phrase matches as a literal substring under the trigram tokenizer.
 	const phrase = `"${q.replaceAll('"', '""')}"`;
 	const fts = sql.identifier(ftsName(s));
+	// Inside the query, so that rows left out do not use up the limit.
+	const kept = s.where ? sql`AND rowid IN (SELECT ${s.table.id} FROM ${s.table} WHERE ${s.where})` : sql``;
 	try {
 		const rows = db.all<{ rowid: number }>(
-			sql`SELECT rowid FROM ${fts} WHERE ${fts} MATCH ${phrase} ORDER BY rank LIMIT ${limit * 4}`
+			sql`SELECT rowid FROM ${fts} WHERE ${fts} MATCH ${phrase} ${kept} ORDER BY rank LIMIT ${limit}`
 		);
 		return rows.map((r) => r.rowid);
 	} catch {
@@ -123,13 +147,10 @@ function matchIds(db: Db, s: Searchable, q: string, limit: number): number[] | n
 	}
 }
 
-const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
-
 function searchOne(db: Db, s: Searchable, q: string, limit: number): SearchHit[] {
 	const table = s.table;
-	const pattern = `%${escapeLike(q)}%`;
-	const likeAny = or(...s.columns.map((c) => sql`${c} LIKE ${pattern} ESCAPE '\\'`))!;
-	const ids = q.length >= 3 ? matchIds(db, s, q, limit) : null;
+	// The index looks for one text. A sequence number has two forms, so it takes the LIKE path.
+	const ids = q.length >= 3 && numbersFor(db).search(q) === q ? matchIds(db, s, q, limit) : null;
 	const scope = (extra: SQL | undefined) => {
 		const parts = [extra, s.where].filter((x): x is SQL => x !== undefined);
 		return parts.length ? sql.join(parts, sql` AND `) : undefined;
@@ -137,19 +158,19 @@ function searchOne(db: Db, s: Searchable, q: string, limit: number): SearchHit[]
 	let rows: Record<string, unknown>[];
 	if (ids) {
 		rows = ids.length
-			? (db.select().from(table).where(scope(inArray(table.id, ids))).all() as Record<string, unknown>[])
+			? (db.select().from(table).where(inArray(table.id, ids)).all() as Record<string, unknown>[])
 			: [];
 		const rank = new Map(ids.map((id, i) => [id, i]));
 		rows.sort((a, b) => rank.get(a.id as number)! - rank.get(b.id as number)!);
 	} else {
-		rows = db.select().from(table).where(scope(likeAny)).orderBy(sql`${table.id} DESC`).limit(limit).all() as Record<string, unknown>[];
+		rows = db.select().from(table).where(scope(textMatch(db, q, ...s.columns))).orderBy(sql`${table.id} DESC`).limit(limit).all() as Record<string, unknown>[];
 	}
 	if (s.identifier) {
 		const idCol = s.identifier;
 		const byNumber = db
 			.select()
 			.from(table)
-			.where(scope(like(idCol, pattern)))
+			.where(scope(textMatch(db, q, idCol)))
 			.orderBy(idCol)
 			.limit(limit)
 			.all() as Record<string, unknown>[];

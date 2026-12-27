@@ -1,9 +1,20 @@
+<script lang="ts" module>
+	// Where the last press landed. A phone moves a tap that lands beside a button onto the button, and
+	// only the point of the press still tells the two apart.
+	let press = { x: 0, y: 0 };
+	document.addEventListener('pointerdown', (e) => (press = { x: e.clientX, y: e.clientY }), true);
+
+	const pressedOn = (el: Element) => {
+		const r = el.getBoundingClientRect();
+		return press.x >= r.left && press.x <= r.right && press.y >= r.top && press.y <= r.bottom;
+	};
+</script>
+
 <script lang="ts">
 	// One step: a single dense line (number, title, what stops it, evidence, stamp) that expands
 	// into its body. The host decides `open`. Actions live in the body, not on the line.
 	// In author mode the title is a field and the line carries structure tools.
 	import CaretRight from 'phosphor-svelte/lib/CaretRight';
-	import Check from 'phosphor-svelte/lib/Check';
 	import { RoleMark } from '#lib/components/opal/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { cn } from '#lib/utils.js';
@@ -48,9 +59,10 @@
 	const nNote = $derived(step.notes.length);
 	const count = 'shrink-0 font-mono text-xs whitespace-nowrap text-muted-foreground';
 
-	// A short step (title and nothing else) completes from one tick on its row. The tick is the
-	// primary key only on the current step. Elsewhere it shows when it will work, and when it will
-	// not it shows, inert with the reason, only on the step the work is waiting on.
+	// A short step (title and nothing else) completes from one box on its row. The box is a blank to
+	// fill in: empty on every open step, the current one too, so it never reads as done. It shows when
+	// it will work, and when it will not it shows, inert with the reason, only on the step the work is
+	// waiting on.
 	const slot = $derived(step.signoffs?.[0]);
 	const workable = $derived(step.status === 'pending' || step.status === 'in_progress');
 	const short = $derived(ctl.mode === 'execute' && isShort(step, op));
@@ -63,8 +75,12 @@
 	);
 	let busy = $state(false);
 
-	async function tick() {
+	async function tick(e: MouseEvent & { currentTarget: HTMLElement }) {
 		if (!ctl.actions.sign || busy) return;
+		// Only a press on the box completes the step. The keyboard sends a click with no press (detail 0).
+		if (e.detail > 0 && !pressedOn(e.currentTarget)) return;
+		// Nor does the second click of a double click, on whatever box moved under the pointer.
+		if (e.detail > 1) return;
 		busy = true;
 		try {
 			await ctl.actions.sign(step, 0);
@@ -93,7 +109,10 @@
 	<div
 		class={cn(
 			'sticky top-(--op-head) z-10 flex min-h-8 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 bg-card px-3 py-1 hover:bg-accent',
-			(terminal || blocked) && 'text-muted-foreground'
+			(terminal || blocked) && 'text-muted-foreground',
+			// The box keeps the right end of the title's line, however far the title wraps.
+			canTick && 'pr-13 pointer-coarse:pr-17',
+			short && 'pointer-coarse:min-h-13'
 		)}
 		role="button"
 		tabindex="-1"
@@ -129,7 +148,7 @@
 			<span
 				class={cn(
 					// A short step's title is the whole step, so it wraps in place instead of truncating.
-					short ? 'min-w-0 flex-1 basis-64 text-sm' : 'min-w-0 truncate text-sm',
+					short ? 'min-w-0 flex-1 basis-40 text-sm sm:basis-64' : 'min-w-0 truncate text-sm',
 					terminal && 'line-through',
 					current && 'font-semibold'
 				)}>{step.title}</span
@@ -164,20 +183,22 @@
 		{:else}
 			{#if canTick && slot}
 				{#if !slot.can_sign}<GateReason blockers={slot.blockers} />{/if}
+				<!-- The cell around the box takes the near misses, so they neither complete nor open the row. -->
 				<span
-					class="shrink-0"
+					class="absolute top-0 right-0 flex cursor-default p-0.5 pr-3 pl-3 pointer-coarse:p-1 pointer-coarse:pr-3 pointer-coarse:pl-3"
 					role="presentation"
 					onclick={(e) => e.stopPropagation()}
 					onkeydown={(e) => e.stopPropagation()}
 					><Button
 						size="icon"
-						variant={current ? 'default' : 'outline'}
+						variant="outline"
+						class="disabled:border-quiet! disabled:bg-transparent! pointer-coarse:size-11"
 						disabled={!slot.can_sign || busy}
 						aria-label={`Complete ${step.number}`}
 						title="Complete"
 						data-tick={step.order}
-						onclick={tick}><Check weight="bold" /></Button
-					></span
+						onclick={tick}
+					/></span
 				>
 			{/if}
 			<StepStamp {step} />

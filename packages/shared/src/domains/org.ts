@@ -171,6 +171,7 @@ const users = {
 		input: z.object({ id: zId }),
 		output: zOk,
 		access: 'signed-in',
+		humanOnly: true,
 		mcp: false
 	}),
 	resetPassword: op({

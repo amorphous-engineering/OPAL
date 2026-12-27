@@ -114,8 +114,8 @@ export interface NewMove {
 }
 
 /**
- * Append one move. Refuses a move that would leave the balance below zero, or above one for a
- * serialized part. Every other writer in this area goes through here.
+ * Append one move. Refuses a move that would leave the balance below zero, or a serialized unit
+ * at anything but one or none. Every other writer in this area goes through here.
  */
 export function writeMove(ctx: Ctx, m: NewMove): typeof stockMove.$inferSelect {
 	const rec = ctx.db
@@ -131,6 +131,10 @@ export function writeMove(ctx: Ctx, m: NewMove): typeof stockMove.$inferSelect {
 	}
 	if (rec.tracking === 'serialized' && after > QTY_SCALE) {
 		throw invalid('quantity', 'A serialized unit cannot have a quantity above 1');
+	}
+	// A zero move changes no balance: a unit an older release left as a fraction can still relocate.
+	if (rec.tracking === 'serialized' && m.qty !== 0 && after !== 0 && after !== QTY_SCALE) {
+		throw invalid('quantity', `${rec.opalNumber} is one serialized unit: it moves whole`);
 	}
 	return insert(ctx, stockMove, {
 		stockId: m.stockId,

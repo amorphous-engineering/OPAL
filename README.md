@@ -13,23 +13,23 @@ New here? Start with the [quickstart](QUICKSTART.md).
 
 ```bash
 # macOS / Linux
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.ps1 | iex
+irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 
 To install one exact release:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.sh | sh -s -- --version v2.0.0
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh -s -- --version v2.0.1
 ```
 
 ```powershell
-$env:OPAL_VERSION = "v2.0.0"
-irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.ps1 | iex
+$env:OPAL_VERSION = "v2.0.1"
+irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 
 Or download a binary from [GitHub Releases](https://github.com/amorphous-engineering/OPAL/releases) and check it against `SHA256SUMS`.
@@ -85,7 +85,7 @@ OPAL serves plain HTTP. Passwords and session cookies cross the network in clear
 
 ### Sign-in limits
 
-Wrong passwords are limited per person and address: 10 in 5 minutes, and 30 in a day from an address where that person has no live session. Past 50 wrong tries at a name in 15 minutes, addresses where that person has no live session take turns. Passkeys and single sign-on have none of these limits.
+Wrong passwords are limited per person and address: 10 in 5 minutes, and 30 in a day from an address where that person has no live session. Past 50 wrong tries at a name in 15 minutes, addresses where that person has no live session take turns. Passkeys and single sign-on have none of these limits. Changing a password takes 10 wrong current passwords in 5 minutes, counted per person.
 
 Past the limit in a day, even the right password is refused for as long as the message says, up to 24 hours. To get in sooner:
 
@@ -99,7 +99,7 @@ These environment variables set what the server accepts. The defaults suit a tea
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPAL_MAX_JSON_BYTES` | 4194304 (4 MiB) | Largest JSON request body, for the API, `/oauth/*` and `/mcp`. Larger requests get 413. |
+| `OPAL_MAX_JSON_BYTES` | 4194304 (4 MiB) | Largest JSON request body, for the API, `/oauth/*` and `/mcp`. Larger requests get 413. Requests that need no sign-in, `/oauth/*` included, take 64 kB at most, whatever this value is. |
 | `OPAL_MAX_UPLOAD_BYTES` | 10485760 (10 MiB) | Largest uploaded file. |
 | `OPAL_IDLE_TIMEOUT_SECONDS` | 60 | A connection silent this long is closed (1 to 255). Bun checks about every 4 seconds, so it can close up to 4 seconds early. The live event stream sends a heartbeat every 5 seconds, so keep this at 10 or more. |
 | `OPAL_MAX_STREAMS_PER_USER` | 30 | Live event streams one account may hold open at once. Each open tab uses one or two. |
@@ -123,11 +123,14 @@ The plugin page shows which applies under **Confinement**, from what the server 
 - open any network connection, including to other programs and other plugins on this computer, and to anything your network lets this computer reach;
 - use every permission and secret you gave it;
 - use up memory, CPU and disk;
+- start a program that keeps running after you disable or remove the plugin. The plugin's token stops working then, but the program keeps the secrets it was given;
 - see other processes' command lines and read world-readable system files;
 - learn the size and times of a file in the data folder if it knows the name;
 - on a kernel before 6.12, as the same OS user, send signals to OPAL and your other processes, which can stop them.
 
 Install only plugins you would trust with a login on that machine. Wherever the page says `none`, that is exactly what you are giving them.
+
+Removing a plugin deletes its code, its settings and its folder `plugin-data/<id>`. Disabling or updating it keeps them.
 
 Set `OPAL_PLUGINS=0` to turn plugins off on a server. Nothing starts, and OPAL refuses to preview, install, configure, enable or restart one.
 

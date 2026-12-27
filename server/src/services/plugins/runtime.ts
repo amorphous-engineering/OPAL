@@ -27,6 +27,8 @@ export interface PluginRuntime {
 	start(key: string): Promise<void>;
 	/** Stop the process and revoke its token. Resolves when it is gone. */
 	stop(key: string): Promise<void>;
+	/** Stop, and drop the log too: nothing of the plugin stays in memory. */
+	forget(key: string): Promise<void>;
 	/** Stop every process (server shutdown). */
 	stopAll(): Promise<void>;
 }
@@ -39,6 +41,7 @@ export const idleRuntime: PluginRuntime = {
 	log: () => [],
 	start: async () => {},
 	stop: async () => {},
+	forget: async () => {},
 	stopAll: async () => {}
 };
 

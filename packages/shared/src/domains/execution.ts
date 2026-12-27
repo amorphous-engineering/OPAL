@@ -305,7 +305,9 @@ export const zDocConsumption = z.object({
 	location: z.string(),
 	usage: z.enum(EXEC_USAGES),
 	stepId: z.number().int().nullable(),
-	stepNumber: z.string().nullable()
+	stepNumber: z.string().nullable(),
+	/** A later removal on this work order put the unit back in stock, so it is installed no more. */
+	putBack: z.boolean()
 });
 export type DocConsumption = z.infer<typeof zDocConsumption>;
 
@@ -496,10 +498,15 @@ export const zDocOp = z.object({
 			),
 			/** The viewer may release this draft now: its disposition is signed and the gate is theirs. */
 			canRelease: z.boolean(),
-			/** The viewer may edit or delete this draft. */
-			canEdit: z.boolean()
+			/** The viewer may edit this draft. */
+			canEdit: z.boolean(),
+			/** The viewer may delete this draft, also once its issue is void: it still gates its host. */
+			canDelete: z.boolean()
 		})
 		.nullable(),
+	/** The OPs this one waits on, by id, whether or not they are done. */
+	dependsOn: z.array(z.number().int()),
+	/** The numbers of those that are not done yet. */
 	waitingOnOps: z.array(z.string()),
 	holds: z.array(zExecHold),
 	openNcs: z.array(z.object({ id: z.number().int(), issueNumber: z.string(), title: z.string() })),
@@ -557,6 +564,8 @@ export const zKitRow = z.object({
 	uom: z.string(),
 	qtyRequired: zQty,
 	qtyConsumed: zQty,
+	/** What the procedure kit itself still needs. The rest of the part is drawn at the steps that list it. */
+	qtyKitLeft: zQty,
 	variance: zQty,
 	/** The released redline whose steps call for this part, by number. Null: the procedure's own kit. */
 	addedBy: z.string().nullable()
@@ -572,6 +581,14 @@ export const zStruckKitRow = z.object({
 	stepNumber: z.string().nullable(),
 	redline: z.string(),
 	redlineStepId: z.number().int()
+});
+/** A procedure kit line that is used and returned, so nothing is consumed against it. */
+export const zToolingRow = z.object({
+	partId: z.number().int(),
+	partNumber: z.string(),
+	partName: z.string(),
+	uom: z.string(),
+	quantity: zQty
 });
 export const zUnplannedRow = z.object({
 	partId: z.number().int(),
@@ -660,7 +677,7 @@ export const zExecutionDocument = z.object({
 	holds: z.array(zDocHoldSummary),
 	roster: z.array(zExecRosterEntry),
 	myCursorId: z.number().int().nullable(),
-	kit: z.object({ items: z.array(zKitRow), struck: z.array(zStruckKitRow), unplanned: z.array(zUnplannedRow) }),
+	kit: z.object({ items: z.array(zKitRow), struck: z.array(zStruckKitRow), tooling: z.array(zToolingRow), unplanned: z.array(zUnplannedRow) }),
 	consumptions: z.array(zDocConsumption),
 	/** Every unit the work order acts on, in the order recorded. */
 	units: z.array(zExecUnit),
@@ -682,7 +699,9 @@ export const zExecutionState = z.object({
 	execution: z.object({
 		id: z.number().int(),
 		status: z.enum(EXECUTION_STATUSES),
-		progress: z.object({ done: z.number().int(), total: z.number().int() })
+		progress: z.object({ done: z.number().int(), total: z.number().int() }),
+		/** Changes with the header: priority, project, dates. */
+		updatedAt: zTimestamp
 	}),
 	steps: z.array(
 		z.object({
@@ -696,9 +715,15 @@ export const zExecutionState = z.object({
 			consumed: z.number().int(),
 			notes: z.number().int(),
 			/** Changes whenever a unit is named or taken back, or a component removed, at this step. */
-			units: z.string()
+			units: z.string(),
+			/** Sign-off slots signed or waived. */
+			signed: z.number().int(),
+			/** Changes whenever the redline this row belongs to is edited or released. Null on a published step. */
+			redline: z.string().nullable()
 		})
 	),
+	/** Stock moves of the work order: parts consumed at a step or from the kit, and outputs booked. */
+	stockMoves: z.number().int(),
 	roster: z.array(zExecRosterEntry),
 	holds: z.array(zDocHoldSummary),
 	/** Issues on this work order. An advisory one holds nothing but still changes the page. */
@@ -810,6 +835,7 @@ export const zKitAvailability = z.object({
 export const zBomReconciliation = z.object({
 	kitItems: z.array(zKitRow),
 	struck: z.array(zStruckKitRow),
+	tooling: z.array(zToolingRow),
 	unplanned: z.array(zUnplannedRow),
 	outputs: z.array(zProductionRow)
 });
@@ -1315,7 +1341,7 @@ export const execution = {
 		name: 'execution.kit',
 		method: 'GET',
 		path: '/executions/:id/kit',
-		summary: 'Check the snapshot kit against live stock, with the stock records to draw from.',
+		summary: 'Check the kit (procedure, steps and released redlines) against live stock, with the stock records to draw from.',
 		input: z.object({ id: zId }),
 		output: zKitAvailability,
 		access: 'signed-in',

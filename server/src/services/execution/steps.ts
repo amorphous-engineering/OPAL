@@ -2,15 +2,15 @@
  * Step execution: sign (complete), skip, notes, and the completion rules that follow a
  * commitment. All gating is in gates.ts and holds.ts.
  */
-import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, forbidden, now } from '@opal/shared';
-import { and, eq } from 'drizzle-orm';
+import { OpalError, type PersonRef, type SignResult, type SignoffWaiver, decimalOf, forbidden, now } from '@opal/shared';
+import { and, eq, ne } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
-import { execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
+import { attachment, execution, issue, signoff, signoffWaiver, stepNote, stepExecution } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
 import { gateRefusal, holdsGate } from '../org/gates.ts';
 import { holdsSlotRole, roleNamesOf } from '../org/roles.ts';
 import { attachmentsFor, detach, publish } from '../platform/index.ts';
-import { type Blocker, completeBlockers, describeBlockers, skipBlockers, slotGate, unitBlockers, waiveGate } from './gates.ts';
+import { type Blocker, completeBlockers, describeBlockers, redlineBlockers, skipBlockers, slotGate, unitBlockers, waiveGate } from './gates.ts';
 import { holdState, rowHeld } from './holds.ts';
 import { type Model, type Row, getRow, isActive, isRoutine, isTerminal, loadModel } from './model.ts';
 import { personRefs, signedSlots, stepState, waivedSlots } from './present.ts';
@@ -21,15 +21,26 @@ const refuse = (message: string, status = 409) => new OpalError(status, 'step_bl
 
 /**
  * Problems with captured values, by field name: required, invalid number, not true/false,
- * legacy min/max.
+ * legacy min/max, a photo that is not a capture of this step.
  * A field with a spec is never refused for its value; the completion blocker `out_of_spec` handles it.
  */
-export function captureProblems(row: Row, data: Record<string, unknown> | null | undefined): Record<string, string> {
+export function captureProblems(ctx: Ctx, row: Row, data: Record<string, unknown> | null | undefined): Record<string, string> {
 	const out: Record<string, string> = {};
 	const values = data ?? {};
+	// A capture of the step is frozen with its signature; any other file could go afterwards.
+	const captures = new Set<unknown>(
+		ctx.db
+			.select({ id: attachment.id })
+			.from(attachment)
+			.where(and(eq(attachment.ownerType, 'step_execution'), eq(attachment.ownerId, row.id), eq(attachment.kind, 'capture')))
+			.all()
+			.map((a) => a.id)
+	);
 	for (const f of row.dataSchema?.fields ?? []) {
 		const label = f.label ?? f.name;
-		const v = values[f.name];
+		const raw = values[f.name];
+		// Spaces are no answer.
+		const v = typeof raw === 'string' ? raw.trim() : raw;
 		if (f.required && (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0))) {
 			out[f.name] = `${label} is required`;
 			continue;
@@ -39,9 +50,15 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 			out[f.name] = `${label}: answer TRUE or FALSE`;
 			continue;
 		}
+		if (f.type === 'photo' && v !== undefined && v !== null && v !== '') {
+			if (!(Array.isArray(v) ? v : [v]).every((x) => captures.has(x))) out[f.name] = `${label}: upload the photo to this step`;
+			continue;
+		}
 		if (f.type === 'number' && v !== undefined && v !== null && v !== '') {
-			const n = typeof v === 'number' ? v : Number(v);
-			if (!Number.isFinite(n)) out[f.name] = `${label}: invalid number`;
+			// The same reading as the spec check, so a value that it cannot compare never passes as a number.
+			const d = decimalOf(v);
+			const n = Number(d);
+			if (d === null) out[f.name] = `${label}: invalid number`;
 			else if (f.spec) continue;
 			else if (f.min !== undefined && n < f.min) out[f.name] = `${label}: ${n} below minimum ${f.min}`;
 			else if (f.max !== undefined && n > f.max) out[f.name] = `${label}: ${n} above maximum ${f.max}`;
@@ -50,14 +67,14 @@ export function captureProblems(row: Row, data: Record<string, unknown> | null |
 	return out;
 }
 
-/** Does the step have a note, or an NC raised from it? Feeds the `out_of_spec` blocker. */
+/** Does the step have a note, or an NC raised from it? A void NC explains nothing. Feeds the `out_of_spec` blocker. */
 export function explanationOf(ctx: Ctx, row: Row, pendingNote?: string | null): { hasNote: boolean; hasNc: boolean } {
 	const hasNote =
 		!!pendingNote?.trim() || !!ctx.db.select({ id: stepNote.id }).from(stepNote).where(eq(stepNote.stepExecutionId, row.id)).get();
 	const hasNc = !!ctx.db
 		.select({ id: issue.id })
 		.from(issue)
-		.where(and(eq(issue.raisedStepId, row.id), eq(issue.issueType, 'non_conformance')))
+		.where(and(eq(issue.raisedStepId, row.id), eq(issue.issueType, 'non_conformance'), ne(issue.status, 'void')))
 		.get();
 	return { hasNote, hasNc };
 }
@@ -73,18 +90,20 @@ export function markInWork(ctx: Ctx, m: Model): boolean {
 }
 
 /**
- * Auto-complete OPs whose sub-steps are done (unless a hold stands in their scope), then close
+ * Auto-complete OPs whose sub-steps are done (unless a hold or a redline still gates them), then close
  * the execution when nothing is left and nothing holds it. Returns whether it completed.
  * Contingency work is optional until touched.
  */
 export function checkCompletion(ctx: Ctx, executionId: number): boolean {
 	let m = loadModel(ctx.db, executionId);
 	if (!isActive(m.exec)) return false;
-	let st = holdState(ctx.db, m);
-	for (const op of m.rows.filter((r) => r.level === 0 && r.hasChildren && r.se.status === 'pending')) {
+	const st = holdState(ctx.db, m);
+	for (const { id } of m.rows.filter((r) => r.level === 0 && r.hasChildren && r.se.status === 'pending')) {
+		const op = getRow(m, id);
 		const kids = m.children.get(op.id) ?? [];
 		if (!kids.every((k) => isTerminal(k.se.status))) continue;
 		if (rowHeld(st, op) || kids.some((k) => rowHeld(st, k))) continue;
+		if (redlineBlockers(m, op).length) continue;
 		// An OP that names units waits for its required ones, then completes when they are named.
 		if (unitBlockers(m, op).length) continue;
 		const last = kids
@@ -95,13 +114,14 @@ export function checkCompletion(ctx: Ctx, executionId: number): boolean {
 			completedAt: now(),
 			completedById: last?.se.completedById ?? null
 		});
+		// A redline OP comes before the OP it gates, which may complete in this same pass.
+		m = loadModel(ctx.db, executionId);
 	}
-	m = loadModel(ctx.db, executionId);
-	st = holdState(ctx.db, m);
 	for (const r of m.rows) {
 		if (!r.isContingency && !isTerminal(r.se.status)) return false;
-		// A touched contingency step blocks completion; an untouched one does not.
-		if (r.isContingency && r.se.status === 'awaiting_signoff') return false;
+		// A touched contingency OP blocks completion until it is finished or skipped; an untouched one does not.
+		const touched = r.se.status === 'awaiting_signoff' || (m.children.get(r.id) ?? []).some((k) => k.se.status !== 'pending');
+		if (r.isContingency && !isTerminal(r.se.status) && touched) return false;
 	}
 	if (st.all.length) return false;
 	update(ctx, execution, executionId, { status: 'completed', completedAt: now() });
@@ -172,7 +192,7 @@ export function signStep(
 
 	let started = false;
 	if (input.slot === 0) {
-		const problems = captureProblems(row, input.dataCaptured);
+		const problems = captureProblems(ctx, row, input.dataCaptured);
 		const first = Object.values(problems)[0];
 		if (first) throw new OpalError(422, 'invalid_input', first, problems);
 		started = markInWork(ctx, m);

@@ -9,6 +9,7 @@ import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { componentRemoval, execution, part, stockMove, stockRecord } from '../../db/schema/index.ts';
+import { balanceOf } from './ledger.ts';
 import { usesOf } from './uses.ts';
 
 type DbCtx = Pick<Ctx, 'db'>;
@@ -150,14 +151,28 @@ export function netInstalled(db: Db, componentId: number, assemblyId: number): n
 	return went - (removedFrom(db, assemblyId, componentId)?.qty ?? 0);
 }
 
-/** Is the record installed in some assembly now? */
-export function isInstalled(db: Db, componentId: number): boolean {
-	const into = db
+/** The assemblies the record is in now. */
+function assembliesHolding(db: Db, componentId: number): number[] {
+	return db
 		.selectDistinct({ id: stockMove.intoStockId })
 		.from(stockMove)
 		.where(and(eq(stockMove.kind, 'consume'), eq(stockMove.stockId, componentId), isNotNull(stockMove.intoStockId)))
-		.all();
-	return into.some((r) => netInstalled(db, componentId, r.id!) > 0);
+		.all()
+		.map((r) => r.id!)
+		.filter((id) => netInstalled(db, componentId, id) > 0);
+}
+
+/** Is the record installed in some assembly now? */
+export const isInstalled = (db: Db, componentId: number): boolean => assembliesHolding(db, componentId).length > 0;
+
+/**
+ * Do we still have it: on hand, or installed in an assembly that we still have? A component leaves
+ * with its assembly, although the genealogy keeps it installed there.
+ */
+export function stillHeld(db: Db, stockId: number, seen = new Set<number>()): boolean {
+	if (seen.has(stockId)) return false;
+	seen.add(stockId);
+	return balanceOf({ db }, stockId) > 0 || assembliesHolding(db, stockId).some((id) => stillHeld(db, id, seen));
 }
 
 export interface InstalledRow {

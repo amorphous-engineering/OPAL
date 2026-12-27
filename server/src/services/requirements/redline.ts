@@ -35,8 +35,14 @@ function longestMatch(a: string[], b: string[], alo: number, ahi: number, blo: n
 function matchingBlocks(a: string[], b: string[]): Block[] {
 	const out: Block[] = [];
 	const queue: [number, number, number, number][] = [[0, a.length, 0, b.length]];
+	// Texts that share only single words need one pass per word. A region the budget cannot cover any
+	// more has no blocks, so it reads as deleted and inserted. An ordinary diff takes about two passes.
+	let budget = 3 * REDLINE_BUDGET;
 	while (queue.length) {
 		const [alo, ahi, blo, bhi] = queue.pop()!;
+		const pairs = (ahi - alo) * (bhi - blo);
+		if (pairs > budget) continue;
+		budget -= pairs;
 		const [i, j, k] = longestMatch(a, b, alo, ahi, blo, bhi);
 		if (!k) continue;
 		out.push([i, j, k]);
@@ -46,7 +52,7 @@ function matchingBlocks(a: string[], b: string[]): Block[] {
 	return out.sort((x, y) => x[0] - y[0]);
 }
 
-/** Token-pair budget for the diff; stored text can be longer than the input caps allow. */
+/** Token-pair budget for one pass of the diff; stored text can be longer than the input caps allow. */
 export const REDLINE_BUDGET = 4_000_000;
 
 /** Ordered segments: equal, delete or insert text. */

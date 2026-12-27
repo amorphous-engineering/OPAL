@@ -10,21 +10,23 @@ export const load: PageLoad = async ({ fetch, params }) => {
 			client.requirements.tree({})
 		])
 	);
-	// Re-parent candidates: anything that is not this row or below it.
-	const below = new Set<number>([req.id]);
+	// Re-parent candidates: any number that is not this one or below it. Flow-down follows a number
+	// through its live revisions, as the server's own check does.
+	const live = tree.items.filter((i) => i.lifecycleState !== 'cancelled');
+	const numberOf = new Map(tree.items.map((i) => [i.id, i.reqNumber]));
+	const below = new Set([req.reqNumber]);
 	let grew = true;
 	while (grew) {
 		grew = false;
-		for (const i of tree.items) {
-			if (i.parentId !== null && below.has(i.parentId) && !below.has(i.id)) {
-				below.add(i.id);
+		for (const i of live) {
+			const parent = i.parentId === null ? undefined : numberOf.get(i.parentId);
+			if (parent && below.has(parent) && !below.has(i.reqNumber)) {
+				below.add(i.reqNumber);
 				grew = true;
 			}
 		}
 	}
 	// Flow-down stays inside one project.
-	const parents = tree.items.filter(
-		(i) => !below.has(i.id) && i.lifecycleState !== 'cancelled' && i.projectId === req.projectId
-	);
+	const parents = live.filter((i) => !below.has(i.reqNumber) && i.projectId === req.projectId);
 	return { req, assignees, parents };
 };

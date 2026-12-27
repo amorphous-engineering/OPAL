@@ -175,17 +175,20 @@
 
 <div class="grid grid-cols-1 items-start gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
 	<div class="grid min-w-0 grid-cols-1 gap-4">
-		<ProfileSection
-			{profile}
-			{canEdit}
-			{isSelf}
-			onupdate={(u) => {
-				profile = u;
-				if (isSelf && session.user)
-					session.set({ ...session.user, name: u.name, avatar_url: u.avatarUrl });
-				refreshAll();
-			}}
-		/>
+		<!-- An open form belongs to one account: it must not follow a link to another. -->
+		{#key profile.id}
+			<ProfileSection
+				{profile}
+				{canEdit}
+				{isSelf}
+				onupdate={(u) => {
+					profile = u;
+					if (isSelf && session.user)
+						session.set({ ...session.user, name: u.name, avatar_url: u.avatarUrl });
+					refreshAll();
+				}}
+			/>
+		{/key}
 		<RolesSection userId={profile.id} roles={profile.roles} {isAdmin} />
 		{#if needsClaim}
 			{#key profile.id}

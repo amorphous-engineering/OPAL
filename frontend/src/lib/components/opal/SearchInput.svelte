@@ -2,6 +2,7 @@
 	// Debounced search box bound to the `q` URL parameter. `/` focuses it from anywhere
 	// outside a text field.
 	import { onDestroy } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { cn } from '#lib/utils.js';
@@ -14,17 +15,28 @@
 		class: className
 	}: { label: string; placeholder: string; param?: string; class?: string } = $props();
 
-	const fromUrl = $derived(page.url.searchParams.get(param) ?? '');
-	let value = $derived(fromUrl);
+	const fromUrl = () => page.url.searchParams.get(param) ?? '';
+	/** The query this box last asked for or took from the URL. */
+	let sent = fromUrl();
+	let value = $state(sent);
 	let el = $state<HTMLInputElement | null>(null);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	function oninput() {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
-			if (value.trim() !== fromUrl) setQuery({ [param]: value.trim() }, { replace: true });
+			if (value.trim() === sent) return;
+			sent = value.trim();
+			setQuery({ [param]: sent }, { replace: true });
 		}, 250);
 	}
+	// The box's own query lands trimmed, and later than the keys typed since, so it must not
+	// write the box. Any other query (CLEAR, Back, a link) does.
+	afterNavigate(() => {
+		if (fromUrl() === sent) return;
+		clearTimeout(timer);
+		value = sent = fromUrl();
+	});
 	onDestroy(() => clearTimeout(timer));
 
 	function onkeydown(e: KeyboardEvent) {

@@ -13,7 +13,7 @@ import {
 	type zRequirementLintInput,
 	type zRequirementUpdate
 } from '@opal/shared';
-import { and, asc, count, desc, eq, inArray, like, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
 import {
@@ -28,6 +28,7 @@ import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { evidenceFrozen, registerOwnerGuard } from '../platform/attachments.ts';
 import { nextDesignator } from '../designators.ts';
 import { getOrgSettings, numbersFor } from '../org/project.ts';
+import { textMatch } from '../platform/search.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
 import {
 	baselineRow,
@@ -40,7 +41,7 @@ import {
 } from './lifecycle.ts';
 import { lintRequirement } from './lint.ts';
 import { readiness, readyRows } from './readiness.ts';
-import { eventDetail, eventSummaries, queueItems, redline, summary, tree, dossier, withdrawalsByLink } from './views.ts';
+import { childCount, eventDetail, eventSummaries, queueItems, redline, summary, tree, dossier, withdrawalsByLink } from './views.ts';
 
 const invalid = (field: string, message: string) =>
 	new OpalError(422, 'invalid_input', message, { [field]: message });
@@ -114,7 +115,6 @@ export function list(
 		includeSuperseded?: boolean;
 	}
 ) {
-	const term = input.q ? `%${input.q}%` : undefined;
 	const where = and(
 		input.includeSuperseded || input.state === 'superseded'
 			? undefined
@@ -124,13 +124,7 @@ export function list(
 		input.category ? eq(requirement.category, input.category) : undefined,
 		input.level !== undefined ? eq(requirement.level, input.level) : undefined,
 		input.parentId ? eq(requirement.parentId, input.parentId) : undefined,
-		term
-			? or(
-					like(requirement.reqNumber, term),
-					like(requirement.title, term),
-					like(requirement.statement, term)
-				)
-			: undefined
+		textMatch(ctx.db, input.q, requirement.reqNumber, requirement.title, requirement.statement)
 	);
 	const total = ctx.db.select({ n: count() }).from(requirement).where(where).get()!.n;
 	// The cursor is the offset: the order is number then revision.
@@ -373,7 +367,7 @@ export function deleteRequirement(ctx: Ctx, id: number): { ok: true } {
 			`${r.reqNumber} is ${r.lifecycleState}: cancel or revise it instead of deleting`
 		);
 	}
-	const children = ctx.db.select({ n: count() }).from(requirement).where(eq(requirement.parentId, id)).get()!.n;
+	const children = childCount(ctx, id);
 	if (children) {
 		throw conflict('requirement_in_use', `Requirement has ${children} child requirement(s); re-parent them first`);
 	}
@@ -456,6 +450,8 @@ export const cancel = (ctx: Ctx, id: number, reason: string) =>
 /** Clear staleness without an edit. Works on baselined rows: staleness is metadata. */
 export function reaffirm(ctx: Ctx, id: number): Requirement {
 	const r = load(ctx, id);
+	if (!(LIVE as readonly string[]).includes(r.lifecycleState))
+		throw conflict('requirement_state', `${r.reqNumber} rev ${r.revision} is ${r.lifecycleState} and cannot be re-affirmed`);
 	if (!r.stale) throw conflict('not_stale', 'Requirement is not stale');
 	return one(ctx, writeUpdate(ctx, requirement, id, { stale: false }));
 }
@@ -568,14 +564,16 @@ function requirePart(ctx: Pick<Ctx, 'db'>, partId: number) {
 export function forPart(ctx: Ctx, partId: number): PartLink[] {
 	requirePart(ctx, partId);
 	const links = ctx.db
-		.select({ id: partRequirement.id, reqNumber: requirement.reqNumber })
+		.select({ id: partRequirement.id, reqNumber: requirement.reqNumber, state: requirement.lifecycleState })
 		.from(partRequirement)
 		.innerJoin(requirement, eq(requirement.id, partRequirement.requirementId))
 		.where(eq(partRequirement.partId, partId))
 		.orderBy(asc(requirement.revision))
 		.all();
-	// One row per requirement: its newest link. Older links stand on their own revision's page.
-	return linkOut(ctx, [...new Map(links.map((x) => [x.reqNumber, x.id])).values()]);
+	// One row per requirement: its newest live link, so a cancelled draft does not hide the baseline
+	// still in force. With none live, the newest one. Older links stand on their own revision's page.
+	const live = links.filter((x) => (LIVE as readonly string[]).includes(x.state));
+	return linkOut(ctx, [...new Map([...links, ...live].map((x) => [x.reqNumber, x.id])).values()]);
 }
 
 export function assign(ctx: Ctx, input: { partId: number; reqNumber: string; notes?: string | null }): PartLink {
@@ -648,8 +646,11 @@ export function updateLink(
 
 export function verifyLink(ctx: Ctx, input: { id: number; notes?: string | null }): PartLink {
 	const row = loadLink(ctx, input.id);
-	requireLive(ctx, row.requirementId);
+	const req = requireLive(ctx, row.requirementId);
 	requirePerson(ctx);
+	// The text of a draft can still change under the verification.
+	if (req.lifecycleState !== 'baselined')
+		throw conflict('requirement_state', `${req.reqNumber} rev ${req.revision} is ${req.lifecycleState}: baseline it before you verify a part against it`);
 	// A second verify would replace who and when.
 	if (row.status === 'verified') throw conflict('already_verified', 'This link is already verified');
 	writeUpdate(ctx, partRequirement, row.id, {
@@ -682,7 +683,10 @@ export function withdrawVerification(
 
 export function unassign(ctx: Ctx, id: number): { ok: true } {
 	const row = loadLink(ctx, id);
-	requireLive(ctx, row.requirementId);
+	const req = requireLive(ctx, row.requirementId);
+	// As in updateLink: a waiver on a baselined requirement is a person's decision, so a token cannot
+	// drop it and allocate the part again as open.
+	if (req.lifecycleState === 'baselined' && row.status !== 'open') requirePerson(ctx);
 	if (row.status === 'verified')
 		throw conflict('link_verified', 'This link is verified: withdraw the verification, then mark it not applicable');
 	if (withdrawalsByLink(ctx, [id]).size)

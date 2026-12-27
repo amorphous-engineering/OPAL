@@ -15,6 +15,8 @@ import { VERSION } from '../version.ts';
 export interface SupervisorOptions {
 	controlPort: number;
 	childPort: number;
+	/** From {@link childHost}. Default 127.0.0.1. */
+	childHost?: string;
 	/** Command for the server child. Injectable for tests. */
 	childCommand: () => string[];
 	dataDir: string;
@@ -51,7 +53,7 @@ export class Supervisor {
 	constructor(private readonly opts: SupervisorOptions) {
 		this.version = opts.version ?? VERSION;
 		this.compiled = opts.compiled ?? isCompiled();
-		this.child = new Child({ command: opts.childCommand, port: opts.childPort, ...opts.child });
+		this.child = new Child({ command: opts.childCommand, port: opts.childPort, host: opts.childHost, ...opts.child });
 		this.control = startControl(opts.controlPort, {
 			status: () => this.status(),
 			act: (a) => this.act(a)
@@ -66,7 +68,7 @@ export class Supervisor {
 			startedAt: this.child.startedAt,
 			version: this.version,
 			port: this.opts.childPort,
-			url: `http://127.0.0.1:${this.opts.childPort}`,
+			url: this.child.url,
 			dataDir: this.opts.dataDir,
 			update: {
 				available: this.available?.version ?? null,

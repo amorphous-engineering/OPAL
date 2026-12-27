@@ -6,7 +6,7 @@
 import { type ExecBlocker, specResult, specText, unitSymbol } from '@opal/shared';
 import type { Db } from '../../db/client.ts';
 import { type HoldState, blockersForBound, blockersForComplete } from './holds.ts';
-import { type Model, type Row, isActive, isTerminal } from './model.ts';
+import { type Model, type Row, isActive, isTerminal, opRowOf } from './model.ts';
 
 export type Blocker = ExecBlocker;
 
@@ -41,10 +41,16 @@ export function sequenceBlockers(m: Model, row: Row): Blocker[] {
 	if (gate) {
 		const deps = gate.dependsOn.map((d) => m.byId.get(d)).filter((r): r is Row => !!r && !isTerminal(r.se.status));
 		if (deps.length) out.push(blocker('dependency', `Waiting on OP ${deps.map((d) => d.number).join(', ')}`));
-		const redlines = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === gate!.id && !isTerminal(r.se.status));
-		if (redlines.length) out.push(blocker('redline', `Waiting on redline op ${redlines.map((r) => r.number).join(', ')}`));
+		out.push(...redlineBlockers(m, gate));
 	}
 	return out;
+}
+
+/** The unfinished redlines raised at an OP. They gate the OP, each of its steps, and every signature on either. */
+export function redlineBlockers(m: Model, row: Row): Blocker[] {
+	const host = opRowOf(m, row);
+	const open = m.rows.filter((r) => r.level === 0 && r.redline?.hostId === host.id && !isTerminal(r.se.status));
+	return open.length ? [blocker('redline', `Waiting on redline op ${open.map((r) => r.number).join(', ')}`)] : [];
 }
 
 /** Undispositioned issues holding this row's scope. */
@@ -121,8 +127,9 @@ export const claimBlockers = (m: Model, row: Row): Blocker[] => sequenceBlockers
 
 /**
  * (canSign, blockers) for one slot. Slot 0 is the commitment: the step is open and every
- * sequence, hold and sub-step gate is clear. Later slots need slot 0 and a clear held scope,
- * and may be signed in any order. A slot that names a role the person lacks gets a `role` blocker.
+ * sequence, hold and sub-step gate is clear. Later slots need slot 0, a clear held scope and
+ * finished redlines, and may be signed in any order. A slot that names a role the person lacks
+ * gets a `role` blocker.
  * Two slots mean two different people: whoever signed one slot of a step cannot sign another.
  * `signed` maps each signed slot to who signed it; `viewer` is the person asking.
  */
@@ -140,15 +147,16 @@ export function slotGate(
 	if (!isActive(m.exec)) return { canSign: false, blockers: [] };
 	const status = row.se.status;
 	if (signed.has(slot) || waived.has(slot) || isTerminal(status)) return { canSign: false, blockers: [] };
+	const awaiting = () => [...heldScopeBlockers(st, row), ...redlineBlockers(m, row)];
 	let blockers: Blocker[];
 	if (slot === 0) {
-		blockers = status === 'pending' ? (complete ?? completeBlockers(m, st, row)) : heldScopeBlockers(st, row);
+		blockers = status === 'pending' ? (complete ?? completeBlockers(m, st, row)) : awaiting();
 	} else if (!signed.has(0)) {
 		blockers = [blocker('signoff', `Waiting on ${row.signoffs[0]!.label}`)];
 	} else if (status !== 'awaiting_signoff') {
 		return { canSign: false, blockers: [] };
 	} else {
-		blockers = heldScopeBlockers(st, row);
+		blockers = awaiting();
 	}
 	const role = row.signoffs[slot]?.role;
 	if (role && !roleOk) blockers = [...blockers, blocker('role', `Requires ${role}`)];

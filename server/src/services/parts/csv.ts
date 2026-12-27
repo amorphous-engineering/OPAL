@@ -1,11 +1,12 @@
 /** Parts CSV import: parse and check, then create draft parts row by row. */
-import { OpalError, formatQty, parseQty, PROCUREMENT, TRACKING_TYPES } from '@opal/shared';
+import { OpalError, formatQty, parseQty, PROCUREMENT, TRACKING_TYPES, zPartCreate } from '@opal/shared';
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { zImportPreview, zImportResult } from '@opal/shared';
 import type { Ctx } from '../../context.ts';
 import { part } from '../../db/schema/index.ts';
 import { getProjectConfig } from '../org/project.ts';
+import { projectFieldDefs } from './fields.ts';
 import { createRow, type PartCreateInput } from './index.ts';
 
 export const MAX_IMPORT_ROWS = 5000;
@@ -53,6 +54,8 @@ export function parseCsv(text: string): string[][] {
 	let row: string[] = [];
 	let field = '';
 	let quoted = false;
+	/** Only blanks so far. A quote opens the field here; later it is text, such as an inch mark (1/4" bolt). */
+	let start = true;
 	for (let i = 0; i < src.length; i++) {
 		const c = src[i]!;
 		if (quoted) {
@@ -61,17 +64,24 @@ export function parseCsv(text: string): string[][] {
 				i++;
 			} else if (c === '"') quoted = false;
 			else field += c;
-		} else if (c === '"') quoted = true;
-		else if (c === ',') {
+		} else if (c === '"' && start) {
+			quoted = true;
+			start = false;
+		} else if (c === ',') {
 			row.push(field);
 			field = '';
+			start = true;
 		} else if (c === '\n' || c === '\r') {
 			if (c === '\r' && src[i + 1] === '\n') i++;
 			row.push(field);
 			field = '';
+			start = true;
 			rows.push(row);
 			row = [];
-		} else field += c;
+		} else {
+			field += c;
+			if (c !== ' ' && c !== '\t') start = false;
+		}
 	}
 	if (field !== '' || row.length) {
 		row.push(field);
@@ -79,6 +89,15 @@ export function parseCsv(text: string): string[][] {
 	}
 	return rows.filter((r) => r.some((f) => f.trim() !== ''));
 }
+
+/** Free text: the import's own contract decides what each one accepts. */
+const TEXTS = {
+	name: 'Name',
+	externalPn: 'External PN',
+	category: 'Category',
+	unitOfMeasure: 'Unit of measure',
+	description: 'Description'
+} as const;
 
 type Preview = z.output<typeof zImportPreview>;
 type Result = z.output<typeof zImportResult>;
@@ -95,20 +114,30 @@ export function preview(ctx: Ctx, csv: string): Preview {
 	const table = parseCsv(csv);
 	const header = table.shift();
 	if (!header) throw new OpalError(400, 'invalid_csv', 'CSV file has no headers');
-	const columns = header.map(normalizeHeader);
-	const headersFound = columns.filter((c): c is string => c !== null);
-	if (!headersFound.includes('name')) throw new OpalError(400, 'invalid_csv', "CSV must have a 'Name' column");
+	// Field to column, the last one for a repeated header. Each row then costs by the fields it has,
+	// not by the width of the header.
+	const columns = new Map<string, number>();
+	header.forEach((h, n) => {
+		const key = normalizeHeader(h);
+		if (key) columns.set(key, n);
+	});
+	if (!columns.has('name')) throw new OpalError(400, 'invalid_csv', "CSV must have a 'Name' column");
+	if (table.length > MAX_IMPORT_ROWS) {
+		throw new OpalError(400, 'invalid_csv', `The CSV file has ${table.length} rows. One import takes at most ${MAX_IMPORT_ROWS}`);
+	}
 
 	const have = existing(ctx);
 	const config = getProjectConfig(ctx.db);
 	const validTiers = config ? config.tiers.map((t) => t.level) : [1, 2, 3, 4, 5];
 	const lowest = Math.min(...validTiers);
+	// The CSV has no column for a custom field, so a required one refuses every row.
+	const cannotSet = projectFieldDefs(ctx.db)
+		.filter((f) => f.required)
+		.map((f) => `${f.label} is required, and a CSV import cannot set it`);
 
-	const rows = table.slice(0, MAX_IMPORT_ROWS).map((cells, i): Preview['rows'][number] => {
+	const rows = table.map((cells, i): Preview['rows'][number] => {
 		const d: Record<string, string> = {};
-		columns.forEach((key, n) => {
-			if (key) d[key] = (cells[n] ?? '').trim();
-		});
+		for (const [key, n] of columns) d[key] = (cells[n] ?? '').trim();
 		const errors: string[] = [];
 		const warnings: string[] = [];
 		const out: Preview['rows'][number] = {
@@ -140,6 +169,12 @@ export function preview(ctx: Ctx, csv: string): Preview {
 			}
 		}
 		if (!out.name) errors.push('Name is required');
+		for (const key of Object.keys(TEXTS) as (keyof typeof TEXTS)[]) {
+			const issue = out[key] === null ? undefined : zPartCreate.shape[key].safeParse(out[key]).error?.issues[0];
+			if (!issue) continue;
+			errors.push(`${TEXTS[key]} ${issue.code === 'too_big' ? `is longer than ${issue.maximum} characters` : `is not valid: ${issue.message}`}`);
+		}
+		errors.push(...cannotSet);
 		if (out.tier !== null && !validTiers.includes(out.tier)) {
 			errors.push(`Tier must be one of ${[...validTiers].sort((a, b) => a - b).join(', ')}, got ${out.tier}`);
 		}
@@ -162,7 +197,7 @@ export function preview(ctx: Ctx, csv: string): Preview {
 		errorRows: rows.filter((r) => !r.valid).length,
 		warningRows: rows.filter((r) => r.warnings.length).length,
 		rows,
-		headersFound
+		headersFound: [...columns.keys()]
 	};
 }
 
@@ -195,7 +230,8 @@ export function importRows(ctx: Ctx, rows: PartCreateInput[], skipDuplicates: bo
 		} catch (e) {
 			ctx.db.run(sql`ROLLBACK TO import_row`);
 			ctx.db.run(sql`RELEASE import_row`);
-			errors.push(`Row ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
+			const fields = e instanceof OpalError ? Object.entries(e.fields ?? {}).map(([k, v]) => `; ${k}: ${v}`) : [];
+			errors.push(`Row ${i + 1}: ${e instanceof Error ? e.message : String(e)}${fields.join('')}`);
 		}
 	});
 	return { created, skipped, errors, firstPn, lastPn };

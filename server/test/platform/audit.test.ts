@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Ctx } from '../../src/context.ts';
-import { apiToken, auditLog, part, user } from '../../src/db/schema/index.ts';
+import { apiToken, auditLog, part, purchase, purchaseLine, testTemplate, user } from '../../src/db/schema/index.ts';
 import { insert, remove, update } from '../../src/write.ts';
 import { registerEntity } from '../../src/services/platform/entities.ts';
 import { setup } from './helpers.ts';
@@ -39,6 +39,19 @@ describe('audit log', () => {
 		update(ctx(s, 0), part, p.id, { reorderPoint: 75000 });
 		const [e] = (await (await s.call('GET', '/audit?action=update')).json()).items;
 		expect(e.changes[0]).toMatchObject({ field: 'reorderPoint', old: '5', new: '7.5' });
+	});
+
+	test('a struck quantity and the limits of a test read as decimals', async () => {
+		const s = await setup();
+		const p = insert(ctx(s, 0), part, newPart);
+		const po = insert(ctx(s, 0), purchase, { reference: 'PO-0000000001', supplierName: 'Acme', status: 'ordered' });
+		const line = insert(ctx(s, 0), purchaseLine, { purchaseId: po.id, partId: p.id, qtyOrdered: 50000 });
+		update(ctx(s, 0), purchaseLine, line.id, { qtyCancelled: 50000 });
+		insert(ctx(s, 0), testTemplate, { partId: p.id, name: 'Mass', testType: 'numeric', minValue: 15000, maxValue: 20000 });
+		const changes = async (entity: string) => (await (await s.call('GET', `/audit?entity=${entity}`)).json()).items[0].changes;
+		expect(await changes('purchase_line')).toEqual([expect.objectContaining({ field: 'qtyCancelled', old: '0', new: '5' })]);
+		expect(await changes('test_template')).toContainEqual(expect.objectContaining({ field: 'minValue', new: '1.5' }));
+		expect(await changes('test_template')).toContainEqual(expect.objectContaining({ field: 'maxValue', new: '2' }));
 	});
 
 	test('user foreign keys carry the person name as a label', async () => {

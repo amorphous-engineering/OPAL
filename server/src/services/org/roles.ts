@@ -11,10 +11,10 @@
  */
 import { OpalError, conflict, notFound, now } from '@opal/shared';
 import { defaultRoleColor, roleInitials, type GateInfo, type Role, type RoleColor, type RoleMark } from '@opal/shared';
-import { and, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, sql, type SQL } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
-import { project, role, roleGate, user, userRole } from '../../db/schema/index.ts';
+import { procedure, procedureStep, procedureVersion, project, role, roleGate, user, userRole } from '../../db/schema/index.ts';
 import { insert, remove, update } from '../../write.ts';
 import { GATE_INFO, gateRoleIds } from './gates.ts';
 import { personRefs } from './people.ts';
@@ -29,7 +29,8 @@ export const SYSTEM_ROLES: Record<string, [string, string, string[]]> = {
 	admin: ['Admin', 'Administers the application and passes every gate.', []]
 };
 
-const seeded = new WeakSet<Db>();
+/** Connections, not `Db` objects: a factory reset or the demo puts another database under the same object. */
+const seeded = new WeakSet<Db['$client']>();
 
 /**
  * Create the system roles that are missing. Default gate mappings are added only when a role
@@ -37,7 +38,7 @@ const seeded = new WeakSet<Db>();
  * not a person's change. Cheap after the first call per database.
  */
 export function ensureSystemRoles(db: Db): void {
-	if (seeded.has(db)) return;
+	if (seeded.has(db.$client)) return;
 	const ts = now();
 	for (const [key, [name, description, gates]] of Object.entries(SYSTEM_ROLES)) {
 		if (db.select({ id: role.id }).from(role).where(eq(role.key, key)).get()) continue;
@@ -53,7 +54,7 @@ export function ensureSystemRoles(db: Db): void {
 		}
 		for (const gate of gates) db.insert(roleGate).values({ roleId: row.id, gate }).onConflictDoNothing().run();
 	}
-	seeded.add(db);
+	seeded.add(db.$client);
 }
 
 export function adminRoleRow(db: Db) {
@@ -242,6 +243,33 @@ export function createRole(
 	return toRole(ctx.db, row, new Map());
 }
 
+/**
+ * The versions and drafts whose sign-off slots name this role. A slot finds its role by name, and
+ * a published version never changes, so the name has to stay. Every version counts: a work order
+ * can be cut from any of them. A redline names no role.
+ */
+function signoffsNaming(db: Db, name: string): string[] {
+	const names = (slots: SQL) =>
+		sql`EXISTS (SELECT 1 FROM json_each(${slots}) slot WHERE lower(trim(json_extract(slot.value, '$.role'))) = lower(${name}))`;
+	const versions = db
+		.select({ number: procedure.templateNumber, version: procedureVersion.versionNumber })
+		.from(procedureVersion)
+		.innerJoin(procedure, eq(procedure.id, procedureVersion.procedureId))
+		.where(
+			sql`EXISTS (SELECT 1 FROM json_each(${procedureVersion.content}, '$.steps') step WHERE ${names(sql`step.value, '$.signoffs'`)})`
+		)
+		.orderBy(procedure.id, procedureVersion.versionNumber)
+		.all();
+	const drafts = db
+		.selectDistinct({ number: procedure.templateNumber })
+		.from(procedureStep)
+		.innerJoin(procedure, eq(procedure.id, procedureStep.procedureId))
+		.where(names(sql`${procedureStep.signoffs}`))
+		.orderBy(procedure.id)
+		.all();
+	return [...versions.map((v) => `${v.number} v${v.version}`), ...drafts.map((d) => `the draft of ${d.number}`)];
+}
+
 export function updateRole(ctx: Ctx, input: { id: number; name?: string; description?: string | null } & MarkInput): Role {
 	const r = getRow(ctx.db, input.id);
 	if (r.isSystem && input.name !== undefined && input.name !== r.name) {
@@ -250,6 +278,17 @@ export function updateRole(ctx: Ctx, input: { id: number; name?: string; descrip
 	if (input.name !== undefined) {
 		const clash = findRole(ctx.db, input.name);
 		if (clash && clash.id !== r.id) throw conflict('duplicate', `Role '${clash.name}' already exists`);
+		// Matching ignores case, so a change of case alone breaks no slot.
+		if (input.name.toLowerCase() !== r.name.toLowerCase()) {
+			const used = signoffsNaming(ctx.db, r.name);
+			if (used.length) {
+				const more = used.length > 3 ? ` and ${used.length - 3} more` : '';
+				throw conflict(
+					'role_in_use',
+					`${r.name} cannot be renamed: sign-offs in ${used.slice(0, 3).join(', ')}${more} find the role by this name. Create a new role instead`
+				);
+			}
+		}
 	}
 	const patch: Partial<typeof role.$inferInsert> = {};
 	if (input.name !== undefined) patch.name = input.name;

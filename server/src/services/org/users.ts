@@ -9,7 +9,7 @@ import {
 	type zUserCreate,
 	type zUserUpdate
 } from '@opal/shared';
-import { and, desc, eq, getTableName, isNull, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableName, isNull, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Actor, Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
@@ -17,6 +17,7 @@ import * as schema from '../../db/schema/index.ts';
 import { apiToken, auditLog, passkeyCredential, role, session, user, userRole, workcenter } from '../../db/schema/index.ts';
 import { hashPassword, humanUsernameBase, isPluginUsername, normalizeUsername, validatePasswordStrength } from '../../auth/tokens.ts';
 import { insert, remove, update } from '../../write.ts';
+import { textMatch } from '../platform/search.ts';
 import { removeAvatar, setAvatar, decodeBase64 } from './avatars.ts';
 import { orgUser, orgUsers, rolesByUser } from './people.ts';
 import { getProfile, profileState, upsertProfile } from './profiles.ts';
@@ -69,10 +70,9 @@ export function listUsers(
 	ctx: Ctx,
 	input: { cursor?: string; limit: number; search?: string; isActive?: boolean }
 ) {
-	const term = input.search?.trim() ? `%${input.search.trim()}%` : null;
 	const where = and(
 		input.isActive === undefined ? undefined : eq(user.isActive, input.isActive),
-		term ? or(like(user.name, term), like(user.username, term), like(user.email, term)) : undefined
+		textMatch(ctx.db, input.search, user.name, user.username, user.email)
 	);
 	const total = ctx.db.select({ n: sql<number>`count(*)` }).from(user).where(where).get()!.n;
 	const offset = Number(input.cursor ?? 0) || 0;
@@ -193,8 +193,8 @@ export function updateUser(ctx: Ctx, input: z.output<typeof zUserUpdate> & { id:
 		profile.workcenterId = fields.workcenterId;
 	}
 
-	const losesAdmin =
-		(fields.isAdmin === false && target.isAdmin) || (fields.isActive === false && target.isAdmin && target.isActive);
+	// Only an active admin counts: taking admin off a deactivated account leaves the count as it was.
+	const losesAdmin = target.isAdmin && target.isActive && (fields.isAdmin === false || fields.isActive === false);
 	if (losesAdmin && activeAdminCount(ctx.db) <= 1) {
 		throw new OpalError(400, 'last_admin', 'Cannot remove the last admin');
 	}

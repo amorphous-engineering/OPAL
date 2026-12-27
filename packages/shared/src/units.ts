@@ -254,10 +254,33 @@ const ALIASES: Record<string, string> = {
 	psia: 'psi'
 };
 
+/** `mΩ` and `MΩ`, `mW` and a megawatt: SI milli and mega differ only in case, by a factor of 10⁹. */
+const isPrefixed = (x: Unit): boolean =>
+	/^[mM]./.test(x.symbol) && UNITS.some((o) => o.dimension === x.dimension && o.symbol === x.symbol.slice(1));
+
+/** The text swaps milli and mega: `MW` for `mW`, or an all-capitals `MOHM`, which can be either. */
+function swapsPrefix(text: string, x: Unit): boolean {
+	if (!isPrefixed(x) || text[0] === x.symbol[0]) return false;
+	const twin = UNITS.some((o) => o !== x && o.symbol.toLowerCase() === x.symbol.toLowerCase());
+	return twin || text.slice(1) === x.symbol.slice(1);
+}
+
 /** A unit code from free text ("in-lbs", "ft lbs", "psi", "°F"), or undefined. */
 export function unitFromText(text: string): string | undefined {
-	const t = text.trim().toLowerCase().replace(/\.$/, '');
+	const typed = text.trim().replace(/\.$/, '');
+	const t = typed.toLowerCase();
 	if (!t) return undefined;
+	if (BY_CODE.has(typed)) return typed;
+	// Case carries the SI prefix, so the symbol as written comes first. U+2126 is the ohm sign.
+	const symbol = typed.replace(/\s+/g, '').replace(/\u2126$|[Oo]hms?$/, 'Ω');
+	const written = UNITS.find((x) => x.symbol === typed || x.symbol === symbol);
+	if (written) return written.code;
+	const code = foldedUnit(t);
+	return code && !swapsPrefix(typed, BY_CODE.get(code)!) ? code : undefined;
+}
+
+/** Any case: labels in capitals ("PSI", "10 MM") are common. */
+function foldedUnit(t: string): string | undefined {
 	const compact = t.replace(/[\s.]+/g, '');
 	for (const key of [t, compact, compact.replace(/-/g, '')]) {
 		if (BY_CODE.has(key)) return key;

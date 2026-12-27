@@ -13,9 +13,12 @@
  *    or they close it (persisted per execution). A step with values typed in stays open.
  *  - Presence is the explicit claim. Focus (keyboard cursor) is local only.
  */
-import type { ExecutionComment } from '@opal/shared';
+import { tick } from 'svelte';
+import { goto } from '$app/navigation';
+import type { ExecutionComment, ExecutionDocument as ApiExecutionDocument } from '@opal/shared';
 import { api, opal } from '#lib/api.js';
 import { toast, toastError } from '#lib/components/opal/index.js';
+import { onServerEvent } from '#lib/components/shell/events.js';
 import {
 	isActionable,
 	isShort,
@@ -31,9 +34,11 @@ import {
 	type StockRecord
 } from '#lib/components/procedure-doc/index.js';
 import { adaptDocument, adaptState } from './adapt.js';
-import type { ExecutionDocument, ExecutionState } from './types.js';
+import type { ExecutionDocument, ExecutionState, RedlineText } from './types.js';
 
 const POLL_MS = 5000;
+/** How long after a step completes the page takes no COMPLETE on another one: a double click. */
+const SETTLE_MS = 500;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -54,10 +59,19 @@ function write(key: string, value: unknown) {
 	}
 }
 
+/** What a text box holds that is not in the text just saved from it: typing goes on while it saves. */
+export function unsaved(now: string, saved: string): string {
+	const rest = now.trimStart();
+	return rest.startsWith(saved) ? rest.slice(saved.length).trimStart() : now;
+}
+
 /** The one form open on the page. It sits inline: nothing here covers the document. */
 export type OpenPanel =
-	/** `op` is the host OP; `draft` the draft redline being rewritten, when editing one. */
-	{ kind: 'redline'; op: DocOp; issueId?: number; draft?: DocOp } | { kind: 'closeShort' } | null;
+	/** `op` is the host OP; `draft` the draft redline being rewritten, when editing one. `typed` is
+	 *  what the form held when its tab closed. */
+	| { kind: 'redline'; op: DocOp; issueId?: number; draft?: DocOp; typed?: RedlineText }
+	| { kind: 'closeShort' }
+	| null;
 
 type WorkRow = { op: DocOp; step: DocStep };
 
@@ -81,26 +95,43 @@ export class ExecutionStore implements DocController {
 	private drafts = $state<Record<number, Record<string, unknown>>>({});
 	private noteBodies = $state<Record<number, string>>({});
 	private noteFiles = $state<Record<number, File[]>>({});
+	/** Notes saved without all of their files: the files still in the box go on them. */
+	private notesOwed: Record<number, number> = {};
 	private errors = $state<Record<number, Record<string, string>>>({});
 	private stock: Record<number, StockRecord[]> = {};
 	private statusByKey: Record<string, string> = {};
 	private sig = '';
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
-	private events: EventSource | undefined;
+	private offEvents: (() => void) | undefined;
 	private polling = false;
 	private pollAgain = false;
 	private stopped = false;
+	/** When this person's last step completed, and which it was. */
+	private advanced = { order: 0, at: -Infinity };
 
-	constructor(id: number, viewerId: number | null) {
+	constructor(
+		id: number,
+		viewerId: number | null,
+		initialDoc?: ApiExecutionDocument | null,
+		initialError?: string | null
+	) {
 		this.id = id;
 		this.viewerId = viewerId;
 		this.overrides = read(this.key('opened'), {});
 		this.drafts = read(this.key('draft'), {});
 		this.noteBodies = read(this.key('note'), {});
+		if (initialDoc) {
+			this.applyDocument(adaptDocument(initialDoc));
+			this.loading = false;
+		} else if (initialError) {
+			this.error = initialError;
+			this.loading = false;
+		}
 	}
 
+	/** Per person: on a shared bench computer, nobody signs what the last one typed. */
 	private key(kind: string) {
-		return `opal.exec.${this.id}.${kind}`;
+		return `opal.exec.${this.id}.${this.viewerId ?? 0}.${kind}`;
 	}
 
 	// ---------- derived ----------
@@ -134,12 +165,15 @@ export class ExecutionStore implements DocController {
 
 	async start() {
 		this.stopped = false;
-		await this.refresh();
-		this.loading = false;
-		if (this.error) return;
-		// The first poll sets the baseline signature. Take it now, so a hold raised in the first
-		// seconds (from another tab, say) reads as a change and not as where the page started.
-		await this.pollNow();
+		if (!this.doc && !this.error) {
+			await this.refresh();
+			this.loading = false;
+		}
+		// The person may have left while it loaded; nothing would stop what starts below.
+		if (this.stopped || this.error) return;
+		this.connectEvents();
+		// Baseline state signature, comments and roster join run concurrently instead of serially.
+		void this.pollNow();
 		void this.loadComments();
 		opal.execution.join({ id: this.id }).catch(() => {});
 		this.pollTimer = setInterval(() => {
@@ -147,20 +181,22 @@ export class ExecutionStore implements DocController {
 		}, POLL_MS);
 		document.addEventListener('visibilitychange', this.onVisible);
 		window.addEventListener('pagehide', this.leave);
-		this.connectEvents();
 	}
 
 	stop() {
 		this.stopped = true;
 		clearInterval(this.pollTimer);
-		this.events?.close();
+		this.offEvents?.();
 		document.removeEventListener('visibilitychange', this.onVisible);
 		window.removeEventListener('pagehide', this.leave);
 		this.leave();
 	}
 
 	private onVisible = () => {
-		if (document.visibilityState === 'visible') this.pollNow();
+		if (document.visibilityState !== 'visible') return;
+		this.pollNow();
+		// The poll does not carry comments, and a hidden tab gets no events.
+		void this.loadComments();
 	};
 
 	private leave = () => {
@@ -171,21 +207,18 @@ export class ExecutionStore implements DocController {
 		}
 	};
 
-	/** SSE accelerates the poll: any event for this work order triggers one immediately. */
+	/**
+	 * SSE accelerates the poll: any event for this work order triggers one immediately. It comes over
+	 * the shell's stream, because a browser allows six connections to a host across all its tabs.
+	 */
 	private connectEvents() {
-		if (typeof EventSource === 'undefined') return;
-		const es = new EventSource('/api/events/stream');
-		es.onmessage = (m) => {
-			try {
-				const ev = JSON.parse(m.data) as { type: string; data?: { executionId?: number } };
-				if (ev.data?.executionId !== this.id) return;
-				if (ev.type === 'execution_comment') void this.loadComments();
-				else this.pollNow();
-			} catch {
-				/* heartbeat or malformed frame */
-			}
-		};
-		this.events = es;
+		this.offEvents = onServerEvent('*', (ev) => {
+			if (ev.data?.executionId !== this.id) return;
+			// Our own join() echoes user_joined immediately; skip the redundant second /state poll.
+			if (ev.type === 'user_joined' && ev.data?.userId === this.viewerId) return;
+			if (ev.type === 'execution_comment') void this.loadComments();
+			else this.pollNow();
+		});
 	}
 
 	// ---------- comments ----------
@@ -217,6 +250,8 @@ export class ExecutionStore implements DocController {
 	async refresh() {
 		try {
 			const next = adaptDocument(await opal.execution.document({ id: this.id }));
+			// A refresh means something changed, so stock read before it can be used up.
+			this.stock = {};
 			this.applyDocument(next);
 			this.error = null;
 		} catch (e) {
@@ -235,13 +270,13 @@ export class ExecutionStore implements DocController {
 			const before = this.statusByKey[key];
 			if (before !== undefined && !isTerminal(before) && isTerminal(status)) {
 				delete this.overrides[key];
-				this.dropDraft(key);
 			}
 		};
 		for (const op of [...next.ops, ...next.contingency_ops]) {
 			note(`op:${op.order}`, op.status);
 			note(`step:${op.step.order}`, op.step.status);
 			for (const s of op.steps) note(`step:${s.order}`, s.status);
+			for (const s of [op.step, ...op.steps]) this.settleDraft(s);
 		}
 		this.statusByKey = seen;
 		write(this.key('opened'), this.overrides);
@@ -270,13 +305,29 @@ export class ExecutionStore implements DocController {
 		}
 	}
 
-	private dropDraft(key: string) {
-		if (!key.startsWith('step:') && !key.startsWith('op:')) return;
-		const order = Number(key.split(':')[1]);
-		if (this.drafts[order]) {
-			delete this.drafts[order];
-			write(this.key('draft'), this.drafts);
-		}
+	/**
+	 * A step that takes no more data drops what was typed for it. When someone else finished it, the
+	 * typed values are not on the record: name them, so the person can put them in a note.
+	 */
+	private settleDraft(step: DocStep) {
+		const draft = this.drafts[step.order];
+		if (!draft || step.status === 'pending' || step.status === 'in_progress') return;
+		const typed = this.payload(step) ?? {};
+		const lost = (step.data_schema?.fields ?? []).filter((f) => {
+			const v = typed[f.name] ?? null;
+			return f.name in draft && v !== null && !same(v, step.data_captured?.[f.name] ?? null);
+		});
+		delete this.drafts[step.order];
+		write(this.key('draft'), this.drafts);
+		if (!lost.length) return;
+		const show = (v: unknown) =>
+			Array.isArray(v) ? `${v.length} ${v.length === 1 ? 'image' : 'images'}` : String(v);
+		const by = step.signoffs[0]?.signed_by?.name ?? step.completed?.by ?? 'someone else';
+		toast.warning(
+			`${step.number} ${step.status === 'skipped' ? 'skipped' : 'completed'} by ${by}. Not recorded: ` +
+				lost.map((f) => `${f.label || f.name} ${show(typed[f.name])}`).join(', '),
+			{ duration: Infinity, closeButton: true }
+		);
 	}
 
 	/** Rows that take work: a leaf OP, the sub-steps of an OP, and an OP waiting on its own sign-off. */
@@ -378,6 +429,7 @@ export class ExecutionStore implements DocController {
 	private signature(s: ExecutionState) {
 		return JSON.stringify([
 			s.instance.status,
+			s.instance.updated_at,
 			s.steps.map((x) => [
 				x.order,
 				x.status,
@@ -385,8 +437,11 @@ export class ExecutionStore implements DocController {
 				x.attachments,
 				x.consumed,
 				x.units,
-				x.notes
+				x.notes,
+				x.signed,
+				x.redline
 			]),
+			s.stock_moves,
 			s.holds.map((h) => `${h.issue_number}:${h.disposition_state}`),
 			s.issue_count
 		]);
@@ -425,7 +480,7 @@ export class ExecutionStore implements DocController {
 		const order = this.openOrder;
 		const hit = order === null ? undefined : this.findStep(order);
 		if (hit && key === `op:${hit.op.order}`) return true;
-		// A short step is one row with a tick, so the current one does not open its notes and actions.
+		// A short step is one row with a box, so the current one does not open its notes and actions.
 		if (hit && key === `step:${order}` && !isShort(hit.step, hit.op)) return true;
 		// Values typed into a step never close under the operator.
 		const [kind, id] = key.split(':');
@@ -477,10 +532,13 @@ export class ExecutionStore implements DocController {
 
 	/** j/k and arrows move the cursor, Enter toggles, c claims, n opens the note field. */
 	handleKey(e: KeyboardEvent) {
-		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		// A control that already answered the key keeps it: a row its Enter, a toggle its arrows.
+		if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
 		const t = e.target as HTMLElement | null;
 		if (t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)) return;
 		if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+		// In a menu, letters find an item. Enter presses the button or link that has the focus.
+		if (t?.closest('[role="menu"]') || (e.key === 'Enter' && t?.closest('button, a'))) return;
 		const rows = visibleRows(this.shownOps, (op) => this.isOpen(`op:${op.order}`));
 		if (!rows.length) return;
 		const idx = rows.findIndex((r) => r.step.order === this.focusedOrder);
@@ -488,6 +546,8 @@ export class ExecutionStore implements DocController {
 			e.preventDefault();
 			const r = rows[Math.min(rows.length - 1, Math.max(0, to))];
 			this.focusedOrder = r.step.order;
+			// Enter now acts on this row, not on the row or button that was last clicked.
+			(document.activeElement as HTMLElement | null)?.blur();
 			(
 				document.getElementById(`step-${r.step.order}`) ??
 				document.getElementById(`op-${r.op.order}`)
@@ -514,9 +574,9 @@ export class ExecutionStore implements DocController {
 		} else if (e.key === 'n' && (!isHeader || leaf)) {
 			e.preventDefault();
 			const order = cur.step.order;
-			const open = () =>
-				document.querySelector<HTMLInputElement>(`[data-note-input="${order}"]`)?.focus();
-			if (!document.querySelector(`[data-note-input="${order}"]`)) {
+			const box = () => document.getElementById(`note-box-${order}`);
+			const open = () => box()?.focus();
+			if (!box()) {
 				if (leaf) this.overrides[`op:${cur.op.order}`] = true;
 				else this.overrides[`step:${order}`] = true;
 				setTimeout(open, 50);
@@ -535,16 +595,14 @@ export class ExecutionStore implements DocController {
 		files: (step) => this.noteFiles[step.order] ?? [],
 		setFiles: (step, files) => {
 			this.noteFiles[step.order] = files;
+			// With the refused files taken out, that note is finished.
+			if (!files.length) delete this.notesOwed[step.order];
 		},
 		save: async (step) => {
 			const body = this.noteDraft.body(step).trim();
 			const files = this.noteDraft.files(step);
 			if (!body && !files.length) return true;
-			if (!(await this.actions.addNote?.(step, body, files))) return false;
-			delete this.noteBodies[step.order];
-			delete this.noteFiles[step.order];
-			write(this.key('note'), this.noteBodies);
-			return true;
+			return (await this.actions.addNote?.(step, body, files)) ?? false;
 		}
 	};
 
@@ -591,8 +649,10 @@ export class ExecutionStore implements DocController {
 		for (const f of fields) {
 			const v = this.fieldValue(step, f.name);
 			if (f.type === 'boolean') data[f.name] = typeof v === 'boolean' ? v : null;
-			else if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) data[f.name] = null;
-			else data[f.name] = v;
+			else if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length))
+				data[f.name] = null;
+			// A number field keeps its text while it is typed; the record takes the number.
+			else data[f.name] = f.type === 'number' ? Number(v) : v;
 		}
 		return data;
 	}
@@ -619,6 +679,15 @@ export class ExecutionStore implements DocController {
 			}
 		},
 		sign: async (step, slot) => {
+			// The step after a completed one opens under the pointer. A second press this soon was meant
+			// for the first (a touch screen does not count taps). The box of a short step does not move.
+			const { op } = this.findStep(step.order) ?? {};
+			if (
+				step.order !== this.advanced.order &&
+				performance.now() - this.advanced.at < SETTLE_MS &&
+				!(op && isShort(step, op))
+			)
+				return;
 			// Slot 0 is COMPLETE: it carries the captured data and its validation.
 			let data: Record<string, unknown> | undefined;
 			if (slot === 0) {
@@ -640,6 +709,8 @@ export class ExecutionStore implements DocController {
 			}
 			// A note typed into the box goes on the record with the step, never lost to the step closing.
 			if (!(await this.noteDraft.save(step))) return;
+			// The next step opens before the answer to the poll, so the block starts with the request.
+			this.advanced = { order: step.order, at: Infinity };
 			try {
 				await opal.execution.sign({
 					id: this.id,
@@ -657,8 +728,9 @@ export class ExecutionStore implements DocController {
 					if (this.claimedOrder === step.order)
 						await opal.execution.release({ id: this.id }).catch(() => {});
 					this.advanceFrom(step.order);
-				}
+				} else this.advanced.at = -Infinity;
 			} catch (e) {
+				this.advanced.at = -Infinity;
 				toastError(e, 'Step not recorded');
 				await this.refresh();
 			}
@@ -719,20 +791,36 @@ export class ExecutionStore implements DocController {
 			}
 		},
 		addNote: async (step, body, files = []) => {
+			const order = step.order;
 			try {
-				const note = await opal.execution.addNote({ id: this.id, stepId: step.order, body });
+				// Each part leaves the box once it is on the record, so a refused file never writes its note
+				// twice. Without new text, the files that stayed belong to the note already there.
+				if (body || !this.notesOwed[order]) {
+					const note = await opal.execution.addNote({
+						id: this.id,
+						stepId: order,
+						// A note needs words. With files alone, their names are the words.
+						body: body || files.map((f) => f.name).join(', ')
+					});
+					this.notesOwed[order] = note.id;
+					// What was typed while it saved is the next note, not lost with this one.
+					this.noteBodies[order] = unsaved(this.noteBodies[order] ?? '', body);
+					write(this.key('note'), this.noteBodies);
+				}
 				for (const file of files) {
 					const fd = new FormData();
 					fd.append('file', file);
 					fd.append('ownerType', 'step_note');
-					fd.append('ownerId', String(note.id));
+					fd.append('ownerId', String(this.notesOwed[order]));
 					await api.post('/attachments', fd);
+					this.noteFiles[order] = (this.noteFiles[order] ?? []).filter((f) => f !== file);
 				}
+				delete this.notesOwed[order];
 				await this.changed();
 				return true;
 			} catch (e) {
 				toastError(e, 'Failed to add note');
-				// The note may already exist; show it rather than invite a duplicate.
+				// The note may be on the record without its files: show it.
 				await this.changed().catch(() => {});
 				return false;
 			}
@@ -840,7 +928,13 @@ export class ExecutionStore implements DocController {
 			}
 			return ids;
 		},
-		showEvidence: (step) => {
+		showEvidence: async (step) => {
+			// The files are on the DETAILS tab, which the document tab does not draw.
+			// eslint-disable-next-line svelte/prefer-svelte-reactivity -- local, not reactive state
+			const url = new URL(location.href);
+			url.searchParams.set('tab', 'details');
+			await goto(url, { replace: true, reset: false });
+			await tick();
 			const el = document.getElementById(`evidence-${step.order}`);
 			el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 			this.pulse = -step.order;
@@ -850,6 +944,7 @@ export class ExecutionStore implements DocController {
 
 	/** After the step completes, move the keyboard cursor to the next open step. */
 	private advanceFrom(order: number) {
+		this.advanced = { order, at: performance.now() };
 		const rows = visibleRows(this.shownOps, (op) => this.isOpen(`op:${op.order}`)).filter(
 			(r) => r.step !== r.op.step || r.op.steps.length === 0
 		);

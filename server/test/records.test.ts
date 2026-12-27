@@ -51,7 +51,8 @@ const HUMAN_ACTS = [
 	'risks.accept',
 	'risks.correct',
 	'risks.reviewStamp',
-	'risks.withdrawAcceptance'
+	'risks.withdrawAcceptance',
+	'users.deactivate'
 ];
 
 /** Destructive-sounding, but pencil or directory work: the service refuses it on a committed record. */
@@ -87,7 +88,6 @@ const NOT_A_STRIKE = new Set([
 	'risks.delete', // refused once accepted or realized
 	'risks.removeReference',
 	'roles.delete',
-	'users.deactivate',
 	'users.removeAvatar',
 	'workcenters.deactivate'
 ]);

@@ -80,17 +80,18 @@
 	});
 
 	async function stamp() {
-		if (!total) return;
-		const ok = await confirm({
-			title: `Mark ${total} ${total === 1 ? 'risk' : 'risks'} reviewed`,
-			body: 'Sets last reviewed to now, by you, on every risk matching the current filters, including other pages.',
-			action: 'MARK REVIEWED'
-		});
-		if (!ok) return;
+		// Every page, not only the one on screen, and only the live risks the stamp applies to.
+		const filters = { ...q, page: undefined, q: q.q || undefined, active: true };
 		try {
-			// Every page, not only the one on screen.
-			const filters = { ...q, page: undefined };
-			const r = await opal.risks.reviewStamp({ ...filters, q: filters.q || undefined });
+			const live = (await opal.risks.list({ ...filters, limit: 1 })).total;
+			if (!live) return toastError(new Error('No live risk matches the filters'));
+			const ok = await confirm({
+				title: `Mark ${live} ${live === 1 ? 'risk' : 'risks'} reviewed`,
+				body: 'Sets last reviewed to now, by you, on every live risk matching the current filters, including other pages.',
+				action: 'MARK REVIEWED'
+			});
+			if (!ok) return;
+			const r = await opal.risks.reviewStamp(filters);
 			toast.success(`${r.stamped} marked reviewed`);
 			await invalidateAll();
 		} catch (e) {

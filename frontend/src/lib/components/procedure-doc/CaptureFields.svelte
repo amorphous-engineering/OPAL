@@ -85,7 +85,8 @@
 					><Button size="sm" variant="outline" onclick={addField}>+ FIELD</Button></span
 				>
 			</header>
-			{#each fields, i (i)}
+			<!-- By name: the editor of a field holds half-typed limits, which move with the field. -->
+			{#each fields as f, i (f.name)}
 				<div class="border-t border-dotted px-3 [header+&]:border-t-0">
 					<FieldEditor {step} index={i} />
 				</div>
@@ -132,7 +133,8 @@
 				</div>
 				<div class="grid min-w-0 grid-cols-1 gap-1 sm:max-w-[26rem]">
 					{#if f.type === 'number'}
-						{@const bad = outOfSpec(f, ctl.fieldValue(step, f.name))}
+						{@const typed = text(ctl.fieldValue(step, f.name))}
+						{@const bad = typed !== '' && outOfSpec(f, Number(typed))}
 						<div class="flex items-center gap-2">
 							<InputGroup.Root class="min-w-0 flex-1">
 								<InputGroup.Input
@@ -143,10 +145,11 @@
 									step={f.step ?? 'any'}
 									class="font-mono"
 									aria-invalid={!!err || bad}
-									value={text(ctl.fieldValue(step, f.name))}
+									value={typed}
 									oninput={(e) => {
+										// The text as typed: a number in its place ("1.0" to 1) would rewrite the box mid-edit.
 										const v = (e.currentTarget as HTMLInputElement).value;
-										ctl.setField(step, f.name, v === '' ? null : Number(v));
+										ctl.setField(step, f.name, v || null);
 									}}
 								/>
 								{#if unitOf(f)}

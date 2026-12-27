@@ -47,6 +47,10 @@
 		if (editing && !wasEditing) draft = value ?? '';
 		wasEditing = editing;
 	});
+	// DONE, or a state that freezes the field, takes the open editor with it.
+	$effect(() => {
+		if (readonly) editing = false;
+	});
 
 	function start() {
 		editing = true;

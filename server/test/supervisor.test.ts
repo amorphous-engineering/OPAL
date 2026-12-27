@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { childHost } from '../src/supervisor/child.ts';
+import { startControl } from '../src/supervisor/control.ts';
 import { Supervisor, defaultChildCommand } from '../src/supervisor/supervisor.ts';
 import { hasDisplay, openCommand } from '../src/supervisor/browser.ts';
 import { assetName } from '../src/supervisor/updater.ts';
@@ -99,6 +101,30 @@ describe('lifecycle', () => {
 		await Bun.sleep(100);
 		expect(sup.child.state).toBe('crashed');
 	});
+	test('a server that listens on one address is healthy, and the control page links to it', async () => {
+		const { sup, childPort } = make(['--host', '::1'], { childHost: childHost(['--host', '::1']) });
+		sup.child.start();
+		await until(() => sup.child.state === 'running');
+		expect(sup.status().url).toBe(`http://[::1]:${childPort}`);
+	});
+	test('a server that refuses hosts it does not know is healthy', async () => {
+		const { sup } = make(['--host', '::1', '--localhost-only', '1'], { childHost: '[::1]' });
+		sup.child.start();
+		await until(() => sup.child.state === 'running');
+	});
+	test('a server that listens on every address is reached on this computer', () => {
+		const saved = process.env.OPAL_HOST;
+		try {
+			delete process.env.OPAL_HOST;
+			for (const args of [[], ['--host', '0.0.0.0'], ['--host', '::']]) expect(childHost(args)).toBe('127.0.0.1');
+			process.env.OPAL_HOST = '192.168.1.5';
+			expect(childHost([])).toBe('192.168.1.5');
+			expect(childHost(['--host', '10.0.0.2'])).toBe('10.0.0.2');
+		} finally {
+			if (saved === undefined) delete process.env.OPAL_HOST;
+			else process.env.OPAL_HOST = saved;
+		}
+	});
 	test('ring buffer keeps the last lines', async () => {
 		const { sup } = make([], {
 			childCommand: () => [process.execPath, '-e', 'for(let i=0;i<700;i++)console.log("line "+i)'],
@@ -164,6 +190,21 @@ describe('control API', () => {
 		await until(() => code === 0);
 		expect(sup.child.state).toBe('stopped');
 	});
+	test('an action that takes longer than Bun waits by default still answers the page', async () => {
+		const control = startControl(0, {
+			status: () => ({}),
+			act: async () => {
+				await Bun.sleep(13_000);
+				return { ok: true, message: 'Updated' };
+			}
+		});
+		try {
+			const res = await fetch(`${control.origin}/api/update`, { method: 'POST', headers: { 'x-opal-key': control.secret } });
+			expect(await res.json()).toEqual({ ok: true, message: 'Updated' });
+		} finally {
+			control.stop();
+		}
+	}, 30_000);
 	test('update in a dev run is refused with a clear message', async () => {
 		const { sup } = make();
 		const r = await (await call(sup, 'update', { method: 'POST' })).json();

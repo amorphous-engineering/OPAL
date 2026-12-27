@@ -43,6 +43,11 @@
 	let busy = $state(false);
 	let root = $state<HTMLElement | null>(null);
 
+	// DONE drops an open row, as it drops the unsaved changes of a part.
+	$effect(() => {
+		if (!editable) editing = false;
+	});
+
 	function start() {
 		draft = value ?? '';
 		editing = true;

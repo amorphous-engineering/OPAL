@@ -35,6 +35,25 @@ describe('creating a purchase order', () => {
 		expect(add.body.error).toBe('draft_parts_blocked');
 	});
 
+	test('an obsolete part cannot be put on an order or placed, and an order placed before it retired still receives', async () => {
+		const s = await setup();
+		const p = makePart(s.db);
+		const placed = await orderedPo(s, p.id, '3');
+		const draft = await mkPo(s, { lines: [{ partId: p.id, qtyOrdered: '1' }] });
+		expect((await s.call('POST', `/parts/${p.id}/obsolete`, { cause: 'Superseded' })).status).toBe(200);
+		const line = { partId: p.id, qtyOrdered: '1' };
+		for (const r of [
+			await s.call('POST', '/purchases', { supplierName: 'A', lines: [line] }),
+			await s.call('POST', `/purchases/${draft.id}/lines`, line),
+			await s.call('POST', `/purchases/${draft.id}/place`, {})
+		]) {
+			expect([r.status, r.body.error]).toEqual([409, 'obsolete_parts_blocked']);
+			expect(r.body.message).toContain(p.internalPn);
+		}
+		const got = await recv(s, placed.id, [{ lineId: placed.lines[0].id, quantity: '3', location: 'A' }]);
+		expect([got.status, got.body.status]).toEqual([200, 'received']);
+	});
+
 	test('create writes an audit row for the order and each line', async () => {
 		const s = await setup();
 		const p = makePart(s.db);
@@ -460,6 +479,19 @@ describe('listing', () => {
 		await recv(s, po.id, [{ lineId: po.lines[0].id, quantity: '1', location: 'A' }]);
 		const item = (await s.call('GET', '/purchases')).body.items[0];
 		expect(item).toMatchObject({ totalLines: 1, linesComplete: 1, totalCost: '1.5' });
+	});
+
+	test('a line struck before anything arrived does not count as received; one struck after a delivery does', async () => {
+		const s = await setup();
+		const none = await orderedPo(s, makePart(s.db).id, '5');
+		await setStatus(s, none.id, 'cancelled');
+		const short = await orderedPo(s, makePart(s.db).id, '5');
+		await s.call('POST', `/purchases/${short.id}/lines`, { partId: makePart(s.db).id, qtyOrdered: '1' });
+		await recv(s, short.id, [{ lineId: short.lines[0].id, quantity: '2', location: 'A' }]);
+		await s.call('POST', `/purchases/${short.id}/close-short`, { reason: 'r' });
+		const items = (await s.call('GET', '/purchases?sort=reference&dir=asc')).body.items;
+		expect(items[0]).toMatchObject({ status: 'cancelled', totalLines: 1, linesComplete: 0, linesOpen: 0 });
+		expect(items[1]).toMatchObject({ status: 'closed_short', totalLines: 2, linesComplete: 1, linesOpen: 0 });
 	});
 });
 

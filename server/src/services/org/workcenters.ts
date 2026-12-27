@@ -1,10 +1,11 @@
 /** Workcenters: where steps are performed. Deactivated, never deleted. */
 import { OpalError, type Workcenter, type WorkcenterWork, notFound } from '@opal/shared';
-import { and, eq, like, ne, or, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
 import { workcenter } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
+import { textMatch } from '../platform/search.ts';
 
 /**
  * Procedures and executions own the data behind "steps that default here" and "work queued
@@ -42,14 +43,13 @@ function row(db: Db, id: number): Row {
 }
 
 export function listWorkcenters(ctx: Ctx, input: { activeOnly?: boolean; search?: string }): Workcenter[] {
-	const term = input.search ? `%${input.search}%` : null;
 	const rows = ctx.db
 		.select()
 		.from(workcenter)
 		.where(
 			and(
 				input.activeOnly === false ? undefined : eq(workcenter.isActive, true),
-				term ? or(like(workcenter.name, term), like(workcenter.code, term)) : undefined
+				textMatch(ctx.db, input.search, workcenter.name, workcenter.code)
 			)
 		)
 		.orderBy(workcenter.code)

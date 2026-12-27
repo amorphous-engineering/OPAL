@@ -701,7 +701,7 @@ export const requirements = {
 		name: 'requirements.forPart',
 		method: 'GET',
 		path: '/requirements/parts/:partId',
-		summary: 'Requirements linked to a part, one row per requirement: the link on its newest revision.',
+		summary: 'Requirements linked to a part, one row per requirement: the link on its newest live revision, or on its newest one when none is live.',
 		input: z.object({ partId: zId }),
 		output: z.array(zRequirementPartRequirement),
 		access: 'signed-in',
@@ -742,7 +742,7 @@ export const requirements = {
 		method: 'POST',
 		path: '/requirements/allocations/:id/verify',
 		summary:
-			'Record verification of a part-requirement link, by the signed-in person, now. A person\'s act. Refused on a link already verified, or once the requirement is superseded or cancelled.',
+			'Record verification of a part-requirement link, by the signed-in person, now. A person\'s act. Refused unless the requirement is baselined, and on a link already verified.',
 		input: z.object({ id: zId, notes: text }),
 		output: zRequirementPartRequirement,
 		access: 'signed-in',
@@ -770,7 +770,7 @@ export const requirements = {
 		method: 'DELETE',
 		path: '/requirements/allocations/:id',
 		summary:
-			'Remove a requirement link from a part. Refused on a link that is verified or that has a withdrawn verification: those stay on the record.',
+			'Remove a requirement link from a part. Refused on a link that is verified or that has a withdrawn verification: those stay on the record. On a baselined requirement, a waived or not applicable link is removed by a person only.',
 		input: z.object({ id: zId }),
 		output: zOk,
 		access: 'signed-in',

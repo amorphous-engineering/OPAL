@@ -51,6 +51,16 @@ describe('search', () => {
 		expect(hits.map((h: { label: string }) => h.label)).toEqual(['Oscillator Mk2']);
 	});
 
+	test('excluded rows do not take the place of a row that the search can show', async () => {
+		const s = await withIndex();
+		// The excluded names rank higher: they hold nothing but the query.
+		for (let i = 0; i < 20; i++)
+			s.db.insert(part).values({ ...base, internalPn: `P-${i}`, name: 'Valve leak', state: 'obsolete', createdAt: 'x', updatedAt: 'x' }).run();
+		s.db.insert(part).values({ ...base, internalPn: 'P-20', name: 'Injector manifold valve leak test fixture', createdAt: 'x', updatedAt: 'x' }).run();
+		const hits = await (await s.call('GET', '/search?q=valve%20leak&limit=2')).json();
+		expect(hits.map((h: { sublabel: string }) => h.sublabel)).toEqual(['P-20']);
+	});
+
 	test('a query shorter than three characters falls back to LIKE', async () => {
 		const s = await withIndex();
 		s.db.insert(part).values({ ...base, internalPn: 'P-1', name: 'Oscillator', createdAt: 'x', updatedAt: 'x' }).run();

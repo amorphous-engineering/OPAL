@@ -184,6 +184,19 @@ describe('a struck work order on the record', () => {
 		expect(short.items.map((r: any) => r.id)).toEqual([s.id]);
 	});
 
+	test('the held filter lists only work orders that still run', async () => {
+		const t = await world();
+		const pid = await t.published(['A', 'B']);
+		const struck = await t.cut(pid);
+		await t.nc(struck.id, '1');
+		await t.ok('POST', `/executions/${struck.id}/void`, { reason: 'x' });
+		const running = await t.cut(pid);
+		const nc = (await t.nc(running.id, '1')).json;
+		const list = await t.ok('GET', '/executions?held=true');
+		expect(list.items.map((r: any) => [r.id, r.heldBy])).toEqual([[running.id, [nc.issueNumber]]]);
+		expect(list.counts).toMatchObject({ cut: 1, void: 0 });
+	});
+
 	test('the report metrics count void and closed-short work orders', async () => {
 		const t = await world();
 		const v = await t.cut(await t.published(['A']));

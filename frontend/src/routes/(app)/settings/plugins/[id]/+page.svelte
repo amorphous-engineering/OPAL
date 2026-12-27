@@ -168,7 +168,8 @@
 				if (v !== '') values[d.key] = v;
 			} else if (d.type === 'boolean') values[d.key] = v;
 			else if (d.type === 'project-map') values[d.key] = v;
-			else if (d.type === 'number') values[d.key] = v === '' ? null : Number(v);
+			// A number input binds null once it is cleared.
+			else if (d.type === 'number') values[d.key] = (v ?? '') === '' ? null : Number(v);
 			else if (d.type === 'json') {
 				if (v === '') values[d.key] = null;
 				else
@@ -199,6 +200,8 @@
 		try {
 			const res = await fetch(`/plugins/${encodeURIComponent(plugin.id)}${a.path}`, {
 				method: 'POST',
+				// Never followed: a redirect would repeat the POST, with the person's session, wherever the plugin says.
+				redirect: 'error',
 				headers: { accept: 'application/json' }
 			});
 			const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
@@ -231,7 +234,7 @@
 	async function remove() {
 		const ok = await confirm({
 			title: `Remove ${plugin.name}?`,
-			body: 'The plugin stops. Its token, files, settings and links are deleted. Its user stays, deactivated.',
+			body: 'The plugin stops. Its token, files, stored data, settings and links are deleted. Its user stays, deactivated.',
 			action: 'REMOVE',
 			destructive: true
 		});

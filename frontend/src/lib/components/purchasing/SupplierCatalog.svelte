@@ -69,7 +69,8 @@
 			const body = {
 				vendorPn: vendorPn.trim(),
 				isPreferred: preferred,
-				leadTimeDays: String(leadTime).trim() === '' ? null : Number(leadTime),
+				// A number input binds null once it is cleared.
+				leadTimeDays: String(leadTime ?? '').trim() === '' ? null : Number(leadTime),
 				notes: notes.trim() || null
 			};
 			if (editing)

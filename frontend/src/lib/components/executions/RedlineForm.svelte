@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	// Redline: an ad-hoc OP in a running work order, authorised by an open NC on the host OP.
 	// It is written as a draft, in place above the OP it gates, and released by the NC's
@@ -14,6 +15,7 @@
 	import type { PickedPart } from '#lib/components/parts/types.js';
 	import type { DocOp, DocStep } from '#lib/components/procedure-doc/index.js';
 	import type { ExecutionStore } from '#lib/execution/store.svelte.js';
+	import type { RedlineStepText } from '#lib/execution/types.js';
 	import { Field as FormRow } from '#lib/components/opal/index.js';
 
 	let {
@@ -23,15 +25,17 @@
 		draft
 	}: { store: ExecutionStore; op: DocOp; preselect?: number; draft?: DocOp } = $props();
 
-	type KitLine = { part_id: number; label: string; uom: string; quantity: string };
-	type StepDraft = {
-		title: string;
-		instructions: string;
-		requires_signoff: boolean;
-		kit: KitLine[];
-	};
+	// The form unmounts with the document tab, so what is typed goes back to the open panel and
+	// starts the next mount. Closing the panel is what discards it.
+	// svelte-ignore state_referenced_locally
+	const panel = store.panel;
+	const kept = panel?.kind === 'redline' ? panel.typed : undefined;
+	onDestroy(() => {
+		if (panel?.kind !== 'redline' || store.panel !== panel) return;
+		panel.typed = { issueId, title, steps: $state.snapshot(steps), struck: [...struck] };
+	});
 
-	const fromStep = (s: DocStep): StepDraft => ({
+	const fromStep = (s: DocStep): RedlineStepText => ({
 		title: s.title,
 		instructions: s.instructions ?? '',
 		requires_signoff: (s.signoffs ?? []).length > 1,
@@ -42,7 +46,7 @@
 			quantity: String(k.quantity_required)
 		}))
 	});
-	const blankStep = (): StepDraft => ({
+	const blankStep = (): RedlineStepText => ({
 		title: '',
 		instructions: '',
 		requires_signoff: false,
@@ -51,17 +55,20 @@
 
 	// svelte-ignore state_referenced_locally
 	let issueId = $state(
-		String(
-			draft?.redline?.issue_id ??
-				op.open_ncs.find((n) => n.id === preselect)?.id ??
-				op.open_ncs[0]?.id ??
-				''
-		)
+		kept?.issueId ??
+			String(
+				draft?.redline?.issue_id ??
+					op.open_ncs.find((n) => n.id === preselect)?.id ??
+					op.open_ncs[0]?.id ??
+					''
+			)
 	);
 	// svelte-ignore state_referenced_locally
-	let title = $state(draft?.title ?? '');
+	let title = $state(kept?.title ?? draft?.title ?? '');
 	// svelte-ignore state_referenced_locally
-	let steps = $state<StepDraft[]>(draft ? draft.steps.map(fromStep) : [blankStep()]);
+	let steps = $state<RedlineStepText[]>(
+		kept?.steps ?? (draft ? draft.steps.map(fromStep) : [blankStep()])
+	);
 
 	/** The host OP's planned kit lines, by step: what a redline may replace. */
 	const planned = $derived(
@@ -81,7 +88,7 @@
 	);
 	// svelte-ignore state_referenced_locally
 	const struck = new SvelteSet(
-		(draft?.redline?.strikes ?? []).map((x) => `${x.step_order}:${x.part_id}`)
+		kept?.struck ?? (draft?.redline?.strikes ?? []).map((x) => `${x.step_order}:${x.part_id}`)
 	);
 	const toggleStrike = (key: string) => {
 		if (!struck.delete(key)) struck.add(key);

@@ -11,6 +11,15 @@ async function tree(t: Awaited<ReturnType<typeof setup>>) {
 	return p.id as number;
 }
 
+/** An order whose OP 1 has every sub-step done and waits only on the hold of one issue. */
+async function heldOp(t: Awaited<ReturnType<typeof setup>>) {
+	const e = await t.cut(await tree(t));
+	const hold = (await t.nc(e.id, '1.1', { containment: 'op' })).json.id as number;
+	await t.complete(e.id, '1.1');
+	await t.complete(e.id, '1.2');
+	return { id: e.id as number, hold };
+}
+
 describe('non-conformance on a step', () => {
 	test('raising an NC fills the context and holds the step it was raised at', async () => {
 		const t = await setup();
@@ -137,6 +146,29 @@ describe('containment scope', () => {
 		expect((await t.get(e.id)).status).toBe('in_work');
 		await t.disposition(nc.json.id);
 		expect((await t.get(e.id)).status).toBe('completed');
+	});
+
+	test('an OP freed from its own hold completes while another issue still holds the work order', async () => {
+		const t = await setup();
+		const e = await heldOp(t);
+		await t.nc(e.id, '1.1', { containment: 'wo' });
+		await t.disposition(e.hold);
+		expect((await t.get(e.id)).steps.find((s: any) => s.number === '1').status).toBe('completed');
+		expect((await t.complete(e.id, '2.1')).status).toBe(200);
+		expect((await t.get(e.id)).status).toBe('in_work');
+	});
+
+	test('an OP completes when its hold moves to a later OP', async () => {
+		const t = await setup();
+		const e = await heldOp(t);
+		const moved = await t.call('POST', `/issues/${e.hold}/containment`, {
+			containment: 'op',
+			containmentStepId: await t.stepOf(e.id, '2'),
+			note: 'resolve by OP 2'
+		});
+		expect(moved.status).toBe(200);
+		const state = Object.fromEntries((await t.get(e.id)).steps.map((s: any) => [s.number, s.status]));
+		expect(state).toMatchObject({ '1': 'completed', '2': 'pending' });
 	});
 
 	test('a boundary hold binds a later step: work goes on up to it, which cannot complete', async () => {

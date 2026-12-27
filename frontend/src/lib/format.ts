@@ -3,6 +3,7 @@
  * in dense index rows, always with the full timestamp as its title.
  */
 
+import { formatQty, parseQty, type Qty } from '@opal/shared';
 import { session } from '#lib/session.svelte.js';
 
 export function toDate(value: string | Date | null | undefined): Date | null {
@@ -25,13 +26,19 @@ export function timeMode(): 'local' | 'utc' {
 	return session.user?.time_display === 'utc' ? 'utc' : 'local';
 }
 
+const zoneFormatter = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' });
+const zoneByOffset = new Map<number, string>();
+
 /** The browser's short zone name (EDT, CET, GMT+2), or UTC. */
 export function zoneLabel(at: Date = new Date()): string {
 	if (timeMode() === 'utc') return 'UTC';
-	const part = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
-		.formatToParts(at)
-		.find((p) => p.type === 'timeZoneName');
-	return part?.value ?? 'local';
+	const offset = at.getTimezoneOffset();
+	const cached = zoneByOffset.get(offset);
+	if (cached !== undefined) return cached;
+	const part = zoneFormatter.formatToParts(at).find((p) => p.type === 'timeZoneName');
+	const label = part?.value ?? 'local';
+	zoneByOffset.set(offset, label);
+	return label;
 }
 
 /** Calendar and clock fields of an instant in the chosen zone. */
@@ -89,13 +96,12 @@ export function clock(now: Date): string {
 	return `${f.y}-${f.mo}-${f.d} ${f.h}:${f.mi}:${f.s}`;
 }
 
-/** 2026-10-22 (date-only values are rendered as given, never shifted by timezone). */
+/**
+ * 2026-10-22 (date-only values are rendered as given, never shifted by timezone). A timestamp is
+ * always an instant, so a caller that stores a calendar date as one passes only its date part.
+ */
 export function date(value: string | Date | null | undefined): string {
 	if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-	// A date stored as midnight UTC (2026-11-03T00:00:00Z) is a calendar date, not an instant.
-	if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T00:00:00(\.0+)?Z$/.test(value)) {
-		return value.slice(0, 10);
-	}
 	const d = toDate(value);
 	if (!d) return '—';
 	const f = fields(d);
@@ -128,8 +134,15 @@ export function fromInput(value: string): string | undefined {
 	const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
 	if (!m) return undefined;
 	const [y, mo, d, h, mi] = m.slice(1).map(Number);
-	const at =
-		timeMode() === 'utc' ? new Date(Date.UTC(y, mo - 1, d, h, mi)) : new Date(y, mo - 1, d, h, mi);
+	// Set the year on its own: the Date constructors read a year below 100 as 19xx.
+	const at = new Date(0);
+	if (timeMode() === 'utc') {
+		at.setUTCFullYear(y, mo - 1, d);
+		at.setUTCHours(h, mi, 0, 0);
+	} else {
+		at.setFullYear(y, mo - 1, d);
+		at.setHours(h, mi, 0, 0);
+	}
 	return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
 
@@ -173,11 +186,33 @@ export function qtyUnit(value: number | string | null | undefined, uom?: string 
 	return q === '—' ? q : `${q} ${uom || 'ea'}`;
 }
 
+/** What is still to draw of a quantity, never below 0. Exact: float arithmetic makes 0.3 - 0.1 more than 0.2. */
+export function qtyLeft(required: number, done: number[]): number {
+	const left = done.reduce((n, q) => n - parseQty(String(q)), parseQty(String(required)) as number);
+	return Number(formatQty(Math.max(0, left) as Qty));
+}
+
+const moneyFormatters = new Map<string, Intl.NumberFormat>();
+
+function currencyFormatter(currency: string, maxFraction?: number): Intl.NumberFormat {
+	const key = maxFraction ? `${currency}:${maxFraction}` : currency;
+	let fmt = moneyFormatters.get(key);
+	if (!fmt) {
+		fmt = new Intl.NumberFormat(undefined, {
+			style: 'currency',
+			currency,
+			...(maxFraction ? { minimumFractionDigits: 2, maximumFractionDigits: maxFraction } : {})
+		});
+		moneyFormatters.set(key, fmt);
+	}
+	return fmt;
+}
+
 export function money(value: number | string | null | undefined, currency = 'USD'): string {
 	if (value === null || value === undefined || value === '') return '—';
 	const n = Number(value);
 	if (Number.isNaN(n)) return String(value);
-	return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(n);
+	return currencyFormatter(currency).format(n);
 }
 
 /** A unit price: two decimals, up to four when the price has them ($0.0425, never $0.04). */ // added by QA
@@ -185,12 +220,7 @@ export function unitMoney(value: number | string | null | undefined, currency = 
 	if (value === null || value === undefined || value === '') return '—';
 	const n = Number(value);
 	if (Number.isNaN(n)) return String(value);
-	return new Intl.NumberFormat(undefined, {
-		style: 'currency',
-		currency,
-		minimumFractionDigits: 2,
-		maximumFractionDigits: 4
-	}).format(n);
+	return currencyFormatter(currency, 4).format(n);
 }
 
 /** snake_case / enum values → UPPER WORDS for state text. */

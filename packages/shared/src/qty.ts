@@ -3,10 +3,14 @@
  * On the wire a quantity is a decimal string ("1.5"), never a float.
  */
 import { z } from 'zod';
+import { OpalError } from './errors.ts';
 import { MAX_NUMBER_TEXT } from './limits.ts';
 
 export const QTY_DECIMALS = 4;
 export const QTY_SCALE = 10 ** QTY_DECIMALS;
+
+/** The most whole units one quantity can hold exactly. */
+const MAX_QTY = Math.floor(Number.MAX_SAFE_INTEGER / QTY_SCALE);
 
 /** A quantity in storage units (value × QTY_SCALE). */
 export type Qty = number & { readonly __qty: unique symbol };
@@ -21,7 +25,10 @@ export function parseQty(s: string): Qty {
 	const neg = s.startsWith('-');
 	const [whole = '0', frac = ''] = (neg ? s.slice(1) : s).split('.');
 	const n = Number(whole) * QTY_SCALE + Number(frac.padEnd(QTY_DECIMALS, '0'));
-	if (!Number.isSafeInteger(n)) throw new RangeError(`Quantity out of range: ${s}`);
+	// zQty has no range of its own: it also checks totals on the way out, and a sum may pass one quantity's limit.
+	if (!Number.isSafeInteger(n)) {
+		throw new OpalError(422, 'invalid_input', `Quantity out of range: ${s}. The limit is ${MAX_QTY}`);
+	}
 	return (neg ? -n : n) as Qty;
 }
 

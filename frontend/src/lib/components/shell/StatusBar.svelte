@@ -5,6 +5,7 @@
 	import { refreshAll } from '$app/navigation';
 	import type { Health } from '@opal/shared';
 	import { ApiError, opal } from '#lib/api.js';
+	import { clearReadCache } from '#lib/cache.js';
 	import { clock, iso, zoneLabel } from '#lib/format.js';
 	import { onServerEvent, onStreamChange } from './events.js';
 	let { dbPath }: { dbPath: string } = $props();
@@ -109,6 +110,7 @@
 	async function acknowledge() {
 		droppedAt = null;
 		backAt = null;
+		clearReadCache();
 		await refreshAll();
 		void poll();
 	}
@@ -133,7 +135,7 @@
 		};
 	});
 
-	const tickerClass = 'inline-flex h-[18px] items-center px-1.5 font-semibold tracking-wide';
+	const tickerClass = 'inline-flex h-[1.125rem] items-center px-1.5 font-semibold tracking-wide';
 </script>
 
 <footer

@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { parseQty } from '@opal/shared';
-import { stockMove } from '../../src/db/schema/index.ts';
+import { eq } from 'drizzle-orm';
+import { stockMove, stockRecord } from '../../src/db/schema/index.ts';
 import {
 	balanceOf,
 	balancesForPart,
+	consumeStock,
 	onHandForPart,
-	receiveStock
+	receiveStock,
+	today
 } from '../../src/services/inventory/index.ts';
 import { makePart, receive, setup } from './helpers.ts';
 
@@ -63,6 +66,17 @@ describe('adjust', () => {
 		expect(r.status).toBe(422);
 	});
 
+	test('a serialized unit is on hand or not, never a fraction', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		const half = await s.call('POST', `/inventory/${rec.id}/adjust`, { adjustment: '-0.5', reason: 'damage' });
+		expect(half.status).toBe(422);
+		const counted = await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '0.5' });
+		expect(counted.status).toBe(422);
+		expect(counted.body.fields.countedQuantity).toContain('0 or 1');
+		expect(balanceOf(s.ctx, rec.id)).toBe(parseQty('1'));
+	});
+
 	test('the cycle_count reason writes a count move', async () => {
 		const s = await setup();
 		const p = makePart(s.db);
@@ -101,6 +115,27 @@ describe('count', () => {
 		const unit = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
 		expect((await s.call('POST', `/inventory/${bulk.id}/count`, { countedQuantity: '-1' })).status).toBe(422);
 		expect((await s.call('POST', `/inventory/${unit.id}/count`, { countedQuantity: '2' })).status).toBe(422);
+	});
+});
+
+describe('an empty record', () => {
+	test('a unit installed in an assembly is not adjusted or counted back onto the shelf', async () => {
+		const s = await setup();
+		const unit = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		const asm = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		consumeStock(s.ctx, { stockId: unit.id, quantity: parseQty('1'), intoStockId: asm.id });
+		const found = await s.call('POST', `/inventory/${unit.id}/adjust`, { adjustment: '1', reason: 'found' });
+		expect(found.status).toBe(409);
+		expect(found.body.error).toBe('empty_record');
+		expect((await s.call('POST', `/inventory/${unit.id}/count`, { countedQuantity: '1' })).status).toBe(409);
+		expect(balanceOf(s.ctx, unit.id)).toBe(parseQty('0'));
+	});
+
+	test('the last of a record can be counted away, and then nothing is added by hand', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db).id, '3');
+		expect((await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '0' })).body.balance).toBe('0');
+		expect((await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '3' })).status).toBe(409);
 	});
 });
 
@@ -159,6 +194,34 @@ describe('transfer', () => {
 		expect(r.body.target.opalNumber).toBe(dst.opalNumber);
 		expect(r.body.target.balance).toBe('8');
 		expect(r.body.source.balance).toBe('0');
+	});
+
+	test('stock never merges into stock with another expiry, or with none', async () => {
+		const s = await setup();
+		for (const there of [today(300), null]) {
+			const p = makePart(s.db);
+			const old = await receive(s, p.id, '5', 'A1', { expirationDate: today(-30) });
+			const good = await receive(s, p.id, '3', 'B2', { expirationDate: there });
+			const move = (quantity: string) => s.call('POST', '/inventory/transfer', { sourceId: old.id, targetLocation: 'B2', quantity });
+			const split = (await move('2')).body.target;
+			expect(split).toMatchObject({ balance: '2', location: 'B2', expirationDate: today(-30), isExpired: true });
+			// The rest joins the part of it that is there already.
+			expect((await move('3')).body.target).toMatchObject({ opalNumber: split.opalNumber, balance: '5', isExpired: true });
+			expect((await s.call('GET', `/inventory/${good.id}`)).body).toMatchObject({ balance: '3', expirationDate: there });
+		}
+	});
+
+	test('bulk tooling keeps its calibration when it is split, and does not merge into tooling with another', async () => {
+		const s = await setup();
+		const p = makePart(s.db, { isTooling: true, calibrationIntervalDays: 365 });
+		const fresh = await receive(s, p.id, '3', 'B2');
+		const old = await receive(s, p.id, '5', 'A1');
+		for (const id of [fresh.id, old.id]) expect((await s.call('POST', `/inventory/${id}/calibrate`)).status).toBe(200);
+		const overdue = { lastCalibratedAt: '2019-01-01T00:00:00.000Z', calibrationDueAt: '2020-01-01T00:00:00.000Z' };
+		s.db.update(stockRecord).set(overdue).where(eq(stockRecord.id, old.id)).run();
+		const r = await s.call('POST', '/inventory/transfer', { sourceId: old.id, targetLocation: 'B2', quantity: '2' });
+		expect(r.body.target).toMatchObject({ balance: '2', ...overdue, calibrationStatus: 'overdue' });
+		expect((await s.call('GET', `/inventory/${fresh.id}`)).body).toMatchObject({ balance: '3', calibrationStatus: 'ok' });
 	});
 
 	test('a move never changes the lot of a record that has one, whole or part, here or elsewhere', async () => {

@@ -56,11 +56,13 @@
 	<div class="grid grid-cols-1 gap-1.5" data-unit-slots-editor={step.order}>
 		<div class="flex items-center gap-2">
 			<span class="label">Units</span>
-			<PartPicker meta="tracking_type" onselect={add}>
-				{#snippet trigger({ props })}
-					<Button {...props} size="sm" variant="outline">+ UNIT</Button>
-				{/snippet}
-			</PartPicker>
+			{#if step.is_op}
+				<PartPicker meta="tracking_type" onselect={add}>
+					{#snippet trigger({ props })}
+						<Button {...props} size="sm" variant="outline">+ UNIT</Button>
+					{/snippet}
+				</PartPicker>
+			{/if}
 		</div>
 		{#if slots.length}
 			<table class="w-full border-collapse text-xs">

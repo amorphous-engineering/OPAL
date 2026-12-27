@@ -71,6 +71,24 @@ describe('datasets', () => {
 		expect(r2.json.name).toBe('Renamed');
 	});
 
+	test('once a dataset has points, each field keeps its name, type and unit', async () => {
+		const p = num({ name: 'p', unit: 'bar' });
+		const { api, ds, pts } = await make([p]);
+		const patch = (fields: unknown[]) => api('PATCH', `/datasets/${ds.id}`, { schema: { fields } });
+		// Nothing is recorded yet, so the definition is open.
+		expect((await patch([{ ...p, unit: 'psi' }])).status).toBe(200);
+		expect((await patch([p])).status).toBe(200);
+		await pts({ values: { p: 100 } });
+		for (const fields of [[{ ...p, unit: 'psi' }], [num({ name: 'p' })], [{ ...p, name: 'q' }], [{ name: 'p', type: 'text', unit: 'bar' }], []]) {
+			const r = await patch(fields);
+			expect([r.status, r.json.error]).toEqual([409, 'has_points']);
+		}
+		// A spec, the chart flag and a new field leave the recorded values as they read.
+		const r = await patch([{ ...p, chart: true, spec: { kind: 'max', upper: '90' } }, { name: 'note', type: 'text' }]);
+		expect(r.status).toBe(200);
+		expect(r.json.schema.fields.map((f: any) => f.name)).toEqual(['p', 'note']);
+	});
+
 	test('a dataset without points is deleted', async () => {
 		const { api, ds } = await make();
 		expect((await api('DELETE', `/datasets/${ds.id}`)).status).toBe(200);
@@ -125,6 +143,12 @@ describe('data points', () => {
 		expect((await api('POST', `/datasets/${ds.id}/points/${id}/strike`, { reason: 'again' })).status).toBe(409);
 		expect((await api('POST', `/datasets/${ds.id}/points/9999/strike`, { reason: 'x' })).status).toBe(404);
 		expect((await api('GET', `/datasets/${ds.id}`)).json.pointCount).toBe(3);
+	});
+
+	test('a point time outside the years 0000 to 9999 is refused, so the list always opens', async () => {
+		const { api, ds, pts } = await make();
+		expect((await pts({ values: { value: 1 }, recordedAt: '9999-12-31T23:00:00-05:00' })).status).toBe(422);
+		expect((await api('GET', `/datasets/${ds.id}/points`)).status).toBe(200);
 	});
 
 	test('striking a point needs a reason and removes nothing', async () => {
@@ -249,6 +273,21 @@ describe('csv', () => {
 		expect(unknown.status).toBe(422);
 	});
 
+	test('import takes only an ISO 8601 time as recorded_at, and names the row of any other', async () => {
+		const { api, ds } = await make([num({ name: 'p' })]);
+		const run = (t: string) => api('POST', `/datasets/${ds.id}/points/import`, { csv: `recorded_at,p\n2026-01-01,1\n${t},2\n` });
+		// A spreadsheet serial, elapsed seconds, a mistyped year, days that do not exist, a year past 9999.
+		for (const t of ['45000.5', '1', '20226-03-04', '2026-02-30', '2026-13-01', '03/04/2026', '9999-12-31T23:00:00-05:00']) {
+			const r = await run(t);
+			expect([t, r.status, Object.keys(r.json.fields ?? {})]).toEqual([t, 422, ['row 3']]);
+		}
+		expect((await api('GET', `/datasets/${ds.id}/points`)).json.items).toEqual([]);
+		for (const t of ['2026-01-02', '2026-01-02 10:30', '2026-01-02T10:30:00.5Z', '2026-01-02T10:30:00+02:00']) {
+			expect([t, (await run(t)).status]).toEqual([t, 200]);
+		}
+		expect((await api('GET', `/datasets/${ds.id}/points`)).json.items).toHaveLength(8);
+	});
+
 	test('import refuses a header that repeats a column', async () => {
 		const { api, ds } = await make([num({ name: 'p' })]);
 		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'p,P [in]\n1,2\n' });
@@ -268,6 +307,13 @@ describe('csv', () => {
 		expect(ok.status).toBe(200);
 	});
 
+	test('import refuses a column name longer than any field name, by its position', async () => {
+		const { api, ds } = await make([num({ name: 'p' })]);
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: `p,${'x'.repeat(300)}\n1,2\n` });
+		expect(r.status).toBe(422);
+		expect(r.json.fields).toEqual({ 'column 2': 'The name of column 2 is longer than 255 characters' });
+	});
+
 	test('import refuses a CSV over the size cap', async () => {
 		const { api, ds } = await make([num({ name: 'p' })]);
 		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'p\n' + '1\n'.repeat(1_000_000) });
@@ -283,6 +329,34 @@ describe('csv', () => {
 		const got = await a.api('GET', `/datasets/${b.json.id}/points`);
 		expect(got.json.items[0].values.p).toBe(3);
 		expect(got.json.items[0].recordedAt).toBe('2026-01-01T00:00:00.000Z');
+	});
+});
+
+describe('csv round trip', () => {
+	const roundTrip = async (fields: unknown[], values: Record<string, unknown>) => {
+		const { api, ds, pts } = await make(fields);
+		await pts({ values });
+		const csv = (await api('GET', `/datasets/${ds.id}/export`)).text;
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv });
+		expect([r.status, r.json.message]).toEqual([200, undefined]);
+		const got = (await api('GET', `/datasets/${ds.id}/points`)).json.items;
+		expect(got.map((p: any) => p.values)).toEqual([values, values]);
+	};
+
+	test('a field whose name ends in brackets imports from its own column', () =>
+		roundTrip([num({ name: 'Thrust [N]' }), num({ name: 'Gap [ref]', unit: 'mm' })], { 'Thrust [N]': 5, 'Gap [ref]': 2 }));
+
+	test('fields that differ only in case import from their own columns', () =>
+		roundTrip([num({ name: 'T' }), num({ name: 't', unit: 's' })], { T: 5, t: 6 }));
+
+	test('a field whose name starts like a formula imports from its guarded column', () =>
+		roundTrip([num({ name: '-Y strain' })], { '-Y strain': 5 }));
+
+	test('a header that two fields answer to is refused, not given to one of them', async () => {
+		const { api, ds } = await make([num({ name: 'Temp' }), num({ name: 'temp' })]);
+		const r = await api('POST', `/datasets/${ds.id}/points/import`, { csv: 'TEMP\n1\n' });
+		expect(r.status).toBe(422);
+		expect(Object.keys(r.json.fields)).toEqual(['column 1']);
 	});
 });
 

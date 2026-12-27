@@ -106,7 +106,8 @@
 			const done = await act.remove(step, {
 				unitId: Number(fromUnit),
 				stockId: chosen.stockId,
-				quantity: chosen.serialized ? '1' : qty,
+				// A number input binds a number, or null once it is cleared.
+				quantity: chosen.serialized ? '1' : String(qty ?? ''),
 				location: chosen.serialized && location.trim() ? location.trim() : null,
 				notes: why.trim() || null
 			});

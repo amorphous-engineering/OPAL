@@ -4,12 +4,12 @@
 
 ```bash
 # macOS / Linux
-curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/rewrite/install.ps1 | iex
+irm https://raw.githubusercontent.com/amorphous-engineering/OPAL/release/install.ps1 | iex
 ```
 
 Or download the binary for your computer from [GitHub Releases](https://github.com/amorphous-engineering/OPAL/releases) and check it against `SHA256SUMS`.
@@ -46,16 +46,24 @@ A database somewhere else, or a project file OPAL cannot find:
 opal import /path/to/opal.db --project /path/to/opal.project.yaml
 ```
 
-To go back to 1.x, restore both the program and the database. Anything you did in OPAL 2 stays behind in `opal.v2.db`. The installer keeps your previous program the first time.
+To go back to 1.x, stop OPAL, then restore both the program and the database. Anything you did in OPAL 2 stays behind in `opal.v2.db`. The installer keeps your previous program the first time.
+
+A database can have files beside it that end in `-wal` and `-shm`. They must move with it: an OPAL 2 `opal.db-wal` left in place destroys the 1.x database when it opens.
+
+The commands use the Linux data folder. On macOS, use `~/Library/Application\ Support/OPAL` in the second line.
 
 ```bash
 mv ~/.local/bin/opal.before-v2 ~/.local/bin/opal
-cd ~/.local/share/opal && mv opal.db opal.v2.db && mv opal.legacy.db opal.db
+cd ~/.local/share/opal &&
+for f in opal.db*; do mv "$f" "opal.v2.db${f#opal.db}"; done &&
+for f in opal.legacy.db*; do mv "$f" "opal.db${f#opal.legacy.db}"; done
 ```
 
 ```powershell
 Move-Item -Force "$env:LOCALAPPDATA\OPAL\opal.before-v2.exe" "$env:LOCALAPPDATA\OPAL\opal.exe"
-cd "$env:LOCALAPPDATA\OPAL"; Move-Item opal.db opal.v2.db; Move-Item opal.legacy.db opal.db
+cd "$env:LOCALAPPDATA\OPAL"
+Get-ChildItem opal.db* | Rename-Item -NewName { $_.Name -replace '^opal\.db', 'opal.v2.db' }
+Get-ChildItem opal.legacy.db* | Rename-Item -NewName { $_.Name -replace '^opal\.legacy\.db', 'opal.db' }
 ```
 
 To try OPAL 2 beside your 1.x data without importing it, give it its own empty folder:
@@ -137,7 +145,7 @@ The control page has the same button. Restart OPAL afterward. A prerelease follo
 
 ## Go back after a bad update
 
-Before an update changes the database, OPAL copies it to `opal.pre-migration-<time>.db` in the data folder and keeps the newest three. To go back:
+Before an update changes the database, OPAL copies it to `opal.pre-migration-<time>.db` in the data folder and keeps the newest three. An older version does not open the changed database: it stops and names the newest copy. To go back:
 
 1. Stop OPAL.
 2. Install the version you came from, using `--version <tag>` as in the [README](README.md#install).

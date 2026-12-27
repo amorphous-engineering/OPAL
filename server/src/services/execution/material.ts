@@ -12,13 +12,16 @@ import {
 	notFound,
 	parseQty
 } from '@opal/shared';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
-import { executionOutput, part, stockMove, stockRecord } from '../../db/schema/index.ts';
-import { update } from '../../write.ts';
-import { balancesForPart, consumeStock, produceStock } from '../inventory/index.ts';
+import { componentRemoval, executionOutput, part, stockMove, stockRecord } from '../../db/schema/index.ts';
+import { insert, update } from '../../write.ts';
+import { nextSerial } from '../designators.ts';
+import { balancesForPart, consumeStock, createStockRecord, produceStock } from '../inventory/index.ts';
+import { holdingIssues } from '../issues/holds.ts';
 import { ensurePartsActive } from '../parts/lifecycle.ts';
+import { outputRecords } from '../procedures/kit.ts';
 import { getRow, isActive, loadModel, type Model, opRowOf, type Row } from './model.ts';
 import { intoStockOf } from './units.ts';
 
@@ -39,6 +42,7 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		)
 		.orderBy(stockMove.id)
 		.all();
+	const returned = returnedMoves(db, m.exec.id);
 	return rows.map(({ mv, rec, p }) => ({
 		id: mv.id,
 		stockId: rec.id,
@@ -52,7 +56,8 @@ export function consumptionRows(db: Db, m: Model, only?: { stepId: number }): Do
 		location: rec.location,
 		usage: mv.reason === 'tooling' ? 'tooling' : 'consume',
 		stepId: mv.stepExecutionId,
-		stepNumber: mv.stepExecutionId === null ? null : (m.byId.get(mv.stepExecutionId)?.number ?? null)
+		stepNumber: mv.stepExecutionId === null ? null : (m.byId.get(mv.stepExecutionId)?.number ?? null),
+		putBack: returned.has(mv.id)
 	}));
 }
 
@@ -64,23 +69,22 @@ export function listConsumptions(ctx: Pick<Ctx, 'db'>, executionId: number, step
 
 // ---------------------------------------------------------------- kit check
 
+/** Stock for every line of the reconciliation: step kits and released redlines draw on it too, and tooling must be there. */
 export function kitAvailability(ctx: Pick<Ctx, 'db'>, executionId: number) {
 	const m = loadModel(ctx.db, executionId);
-	const ids = m.snapshot.kit.map((k) => k.partId);
-	const parts = new Map(ids.length ? ctx.db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
-	const items = m.snapshot.kit.map((k) => {
-		const p = parts.get(k.partId)!;
+	const { kitItems, tooling } = reconcile(ctx.db, m);
+	const tools = tooling.filter((t) => !kitItems.some((k) => k.partId === t.partId)).map((t) => ({ ...t, qtyRequired: t.quantity }));
+	const items = [...kitItems, ...tools].map((k) => {
 		const stock = balancesForPart(ctx, k.partId).filter((b) => b.balance > 0);
 		const available = stock.reduce((n, b) => n + b.balance, 0) as Qty;
-		const required = parseQty(k.quantity);
 		return {
-			partId: p.id,
-			partNumber: p.internalPn,
-			partName: p.name,
-			uom: p.unitOfMeasure,
-			quantityRequired: k.quantity,
+			partId: k.partId,
+			partNumber: k.partNumber,
+			partName: k.partName,
+			uom: k.uom,
+			quantityRequired: k.qtyRequired,
 			quantityAvailable: formatQty(available),
-			isAvailable: available >= required,
+			isAvailable: available >= parseQty(k.qtyRequired),
 			locations: stock.map((b) => ({
 				stockId: b.stockId,
 				opalNumber: b.opalNumber,
@@ -163,6 +167,18 @@ export function consume(ctx: Ctx, input: { id: number; stepId?: number; items: L
 
 type OutputPlan = typeof executionOutput.$inferSelect;
 
+/** Reserve the record a build will book its output on: an OPAL number and a serial, with nothing on hand. */
+export function reserveOutput(ctx: Ctx, exec: { id: number; woNumber: string }, p: typeof part.$inferSelect, quantity: Qty): OutputPlan {
+	const stock = createStockRecord(ctx, {
+		partId: p.id,
+		location: '',
+		lotNumber: exec.woNumber,
+		serialNumber: nextSerial(ctx, p.internalPn),
+		sourceType: 'production'
+	});
+	return insert(ctx, executionOutput, { executionId: exec.id, stockId: stock.id, quantity });
+}
+
 function produceMoves(db: Db, executionId: number) {
 	return db
 		.select()
@@ -207,8 +223,10 @@ export function productionRows(db: Db, m: Model): ProductionRow[] {
 	const booked = new Map<number, number>();
 	for (const mv of moves) booked.set(mv.stockId, (booked.get(mv.stockId) ?? 0) + mv.qty);
 	const planned = new Set(plans.map((p) => p.stockId));
+	// Only an order nobody started can be voided, so its output never got past the plan.
+	const unstarted = m.exec.status === 'cut' || m.exec.status === 'void';
 	for (const p of plans) {
-		out.push(row(p.stockId, booked.get(p.stockId) ?? p.quantity, booked.has(p.stockId) ? 'completed' : m.exec.status === 'cut' ? 'planned' : 'wip'));
+		out.push(row(p.stockId, booked.get(p.stockId) ?? p.quantity, booked.has(p.stockId) ? 'completed' : unstarted ? 'planned' : 'wip'));
 	}
 	for (const [stockId, qty] of booked) if (!planned.has(stockId)) out.push(row(stockId, qty, 'completed'));
 	return out;
@@ -234,6 +252,14 @@ export function outputsOf(ctx: Pick<Ctx, 'db'>, executionId: number) {
 	}));
 }
 
+/** What keeps a work order from completing also keeps what it makes off the shelf. */
+function requireNoHold(db: Db, m: Model) {
+	const held = holdingIssues(db, m.exec.id).map((i) => i.issueNumber);
+	if (held.length) {
+		throw new OpalError(409, 'execution_held', `${m.exec.woNumber} is held: its output goes into stock after ${held.join(', ')} has a signed disposition`);
+	}
+}
+
 export function produce(
 	ctx: Ctx,
 	input: {
@@ -244,6 +270,7 @@ export function produce(
 ) {
 	const m = loadModel(ctx.db, input.id);
 	requireOpen(m);
+	requireNoHold(ctx.db, m);
 	// A produced as-built item is a physical reference: draft parts block it.
 	ensurePartsActive(ctx, input.items.map((i) => i.partId), 'production output (as-built)');
 	const stockIds: number[] = [];
@@ -265,6 +292,31 @@ export function produce(
 
 // ---------------------------------------------------------------- reconciliation
 
+/**
+ * Consume moves this order took back: a unit it installed and then returned to stock. Each return
+ * cancels the last install of that unit before it. A unit an earlier order installed cancels none.
+ */
+function returnedMoves(db: Db, executionId: number): Set<number> {
+	const out = new Set<number>();
+	const rows = db
+		.select({ id: stockMove.id, stockId: stockMove.stockId })
+		.from(stockMove)
+		.where(and(eq(stockMove.executionId, executionId), eq(stockMove.kind, 'consume')))
+		.orderBy(stockMove.id)
+		.all();
+	const returns = db
+		.select({ stockId: componentRemoval.stockId, moveId: componentRemoval.returnMoveId })
+		.from(componentRemoval)
+		.where(and(eq(componentRemoval.executionId, executionId), isNotNull(componentRemoval.returnMoveId)))
+		.orderBy(componentRemoval.id)
+		.all();
+	for (const r of returns) {
+		const install = rows.findLast((c) => c.stockId === r.stockId && c.id < r.moveId! && !out.has(c.id));
+		if (install) out.add(install.id);
+	}
+	return out;
+}
+
 /** Planned kit lines replaced by a released redline: `${stepId}:${partId}` to the redline OP. */
 export function struckLines(m: Model): Map<string, Row> {
 	const out = new Map<string, Row>();
@@ -275,35 +327,48 @@ export function struckLines(m: Model): Map<string, Row> {
 	return out;
 }
 
+/** Contingency OPs somebody worked on: a step of theirs is done, or material went out at one. */
+function enteredContingencies(m: Model, consumed: DocConsumption[]): Set<number> {
+	const at = new Set(consumed.map((c) => c.stepId));
+	const worked = m.rows.filter((r) => at.has(r.id) || r.se.status === 'completed' || r.se.status === 'awaiting_signoff');
+	return new Set(worked.map((r) => opRowOf(m, r)).filter((op) => op.isContingency).map((op) => op.id));
+}
+
 /**
  * The kit against what was consumed. Expected is the procedure kit and every consumed step kit
- * line, released redline steps included, less the lines a released redline replaced. A replaced
+ * line, released redline steps included, less the lines a released redline replaced. A contingency
+ * OP asks for its parts only once somebody works on it. A replaced
  * line is listed apart with what was consumed at its step before the redline, so that consumption
- * is neither counted against the new plan nor reported as unplanned.
+ * is neither counted against the new plan nor reported as unplanned. A unit put back on the shelf
+ * was not used up.
  */
 export function reconcile(db: Db, m: Model) {
 	const struck = struckLines(m);
 	const consumed = new Map<number, number>();
 	const consumedAt = new Map<string, number>();
-	for (const c of consumptionRows(db, m)) {
-		if (c.usage !== 'consume') continue;
+	const rows = consumptionRows(db, m).filter((c) => c.usage === 'consume');
+	for (const c of rows) {
+		if (c.putBack) continue;
 		const at = `${c.stepId}:${c.partId}`;
-		if (struck.has(at)) {
-			consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));
-			continue;
-		}
+		consumedAt.set(at, (consumedAt.get(at) ?? 0) + parseQty(c.quantity));
+		if (struck.has(at)) continue;
 		consumed.set(c.partId, (consumed.get(c.partId) ?? 0) + parseQty(c.quantity));
 	}
+	const entered = enteredContingencies(m, rows);
 	const expected = new Map<number, number>();
 	const addedBy = new Map<number, string>();
 	const add = (partId: number, qty: string) => expected.set(partId, (expected.get(partId) ?? 0) + parseQty(qty));
-	for (const k of m.snapshot.kit) if (!struck.has(`null:${k.partId}`)) add(k.partId, k.quantity);
+	for (const k of m.snapshot.kit) if (k.usage !== 'tooling' && !struck.has(`null:${k.partId}`)) add(k.partId, k.quantity);
 	for (const r of m.rows) {
-		if (r.draft) continue;
+		const op = opRowOf(m, r);
+		if (r.draft || (op.isContingency && !entered.has(op.id))) continue;
 		for (const k of r.kit) {
 			if (k.usage !== 'consume' || struck.has(`${r.id}:${k.partId}`)) continue;
-			add(k.partId, k.quantity);
-			if (r.adhoc && !addedBy.has(k.partId)) addedBy.set(k.partId, opRowOf(m, r).number);
+			// A skipped step asks for no more than what was drawn there before the skip.
+			const drawn = Math.min(consumedAt.get(`${r.id}:${k.partId}`) ?? 0, parseQty(k.quantity));
+			if (r.se.status === 'skipped' && !drawn) continue;
+			add(k.partId, r.se.status === 'skipped' ? formatQty(drawn as Qty) : k.quantity);
+			if (r.adhoc && !addedBy.has(k.partId)) addedBy.set(k.partId, op.number);
 		}
 	}
 	const struckRows = [...struck].map(([key, op]) => {
@@ -313,8 +378,10 @@ export function reconcile(db: Db, m: Model) {
 		const line = (row ? row.kit : m.snapshot.kit).find((k) => k.partId === Number(partId));
 		return { key, stepId, row, partId: Number(partId), quantity: line?.quantity ?? '0', op };
 	});
-	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...struckRows.map((x) => x.partId)])];
+	const tools = m.snapshot.kit.filter((k) => k.usage === 'tooling' && !struck.has(`null:${k.partId}`));
+	const ids = [...new Set([...expected.keys(), ...consumed.keys(), ...[...struckRows, ...tools].map((x) => x.partId)])];
 	const parts = new Map(ids.length ? db.select().from(part).where(inArray(part.id, ids)).all().map((p) => [p.id, p]) : []);
+	const left = kitLeft(m, struck, rows);
 	const kitItems = [...expected].map(([partId, req]) => {
 		const got = consumed.get(partId) ?? 0;
 		consumed.delete(partId);
@@ -326,6 +393,7 @@ export function reconcile(db: Db, m: Model) {
 			uom: p.unitOfMeasure,
 			qtyRequired: formatQty(req as Qty),
 			qtyConsumed: formatQty(got as Qty),
+			qtyKitLeft: formatQty(left.get(partId) ?? (0 as Qty)),
 			variance: formatQty((got - req) as Qty),
 			addedBy: addedBy.get(partId) ?? null
 		};
@@ -348,7 +416,34 @@ export function reconcile(db: Db, m: Model) {
 		const p = parts.get(partId)!;
 		return { partId, partNumber: p.internalPn, partName: p.name, uom: p.unitOfMeasure, qtyConsumed: formatQty(qty as Qty) };
 	});
-	return { kitItems, struck: struckOut, unplanned };
+	const tooling = tools.map((k) => {
+		const p = parts.get(k.partId)!;
+		return { partId: k.partId, partNumber: p.internalPn, partName: p.name, uom: p.unitOfMeasure, quantity: k.quantity };
+	});
+	return { kitItems, struck: struckOut, tooling, unplanned };
+}
+
+/**
+ * What the procedure kit itself still needs, per part: the share a work order may consume outside a
+ * step. A step's line is drawn at its step, so what a step drew fills that line first, and only what
+ * it drew beyond the line counts here.
+ */
+function kitLeft(m: Model, struck: Map<string, Row>, rows: DocConsumption[]): Map<number, Qty> {
+	const left = new Map<number, Qty>();
+	for (const k of m.snapshot.kit) if (k.usage !== 'tooling' && !struck.has(`null:${k.partId}`)) left.set(k.partId, parseQty(k.quantity));
+	const drawn = new Map<string, { stepId: number | null; partId: number; qty: number }>();
+	for (const c of rows) {
+		const at = `${c.stepId}:${c.partId}`;
+		if (c.usage !== 'consume' || c.putBack || !left.has(c.partId) || struck.has(at)) continue;
+		const d = drawn.get(at) ?? { stepId: c.stepId, partId: c.partId, qty: 0 };
+		drawn.set(at, { ...d, qty: d.qty + parseQty(c.quantity) });
+	}
+	for (const d of drawn.values()) {
+		const line = d.stepId === null ? undefined : m.byId.get(d.stepId)?.kit.find((k) => k.partId === d.partId && k.usage === 'consume');
+		const beyond = Math.max(0, d.qty - (line ? parseQty(line.quantity) : 0));
+		left.set(d.partId, Math.max(0, left.get(d.partId)! - beyond) as Qty);
+	}
+	return left;
 }
 
 export function bom(ctx: Pick<Ctx, 'db'>, executionId: number) {
@@ -369,10 +464,27 @@ export function unbooked(db: Db, executionId: number): OutputPlan[] {
 		.filter((p) => !booked.has(p.stockId));
 }
 
+/**
+ * One plan per unit. Releases up to 2.0.0 reserved a single record for several serialized units,
+ * which finalize cannot book, so the units with no record get theirs here.
+ */
+function perUnit(ctx: Ctx, m: Model, plan: OutputPlan): OutputPlan[] {
+	const { p } = ctx.db
+		.select({ p: part })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(eq(stockRecord.id, plan.stockId))
+		.get()!;
+	const [first, ...rest] = outputRecords(p, plan.quantity as Qty);
+	if (!rest.length) return [plan];
+	return [update(ctx, executionOutput, plan.id, { quantity: first }), ...rest.map((q) => reserveOutput(ctx, m.exec, p, q))];
+}
+
 export function finalize(ctx: Ctx, input: { id: number; location: string; notes?: string | null }) {
 	const m = loadModel(ctx.db, input.id);
 	if (m.exec.status !== 'completed') throw new OpalError(409, 'not_completed', 'Execution must be completed before finalizing production');
-	const plans = unbooked(ctx.db, input.id);
+	requireNoHold(ctx.db, m);
+	const plans = unbooked(ctx.db, input.id).flatMap((p) => perUnit(ctx, m, p));
 	if (!plans.length) throw new OpalError(409, 'nothing_to_finalize', 'No planned production to finalize');
 	// Components: consume moves of this execution not yet linked to an assembly. A move links to
 	// one assembly only, so with several outputs the components go to the first.

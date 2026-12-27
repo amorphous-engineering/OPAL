@@ -29,7 +29,7 @@
 	import PartTag from './PartTag.svelte';
 	import TierPicker from './TierPicker.svelte';
 	import { editableFields, type PartField } from './editable.js';
-	import { buildMetadata, metaValues, type MetaValues } from './metadata.js';
+	import { buildMetadata, metaValues, withChanges, type MetaChanges } from './metadata.js';
 
 	let {
 		detail,
@@ -45,8 +45,8 @@
 	const extra = $derived(Object.entries(meta).filter(([k]) => !known.has(k)));
 
 	function show(v: unknown): string | null {
-		if (v === null || v === undefined || v === '' || v === false) return null;
-		if (v === true) return 'YES';
+		if (v === null || v === undefined || v === '') return null;
+		if (typeof v === 'boolean') return v ? 'YES' : 'NO';
 		return typeof v === 'object' ? JSON.stringify(v) : String(v);
 	}
 
@@ -96,15 +96,25 @@
 	}
 
 	const metaBase = $derived(metaValues(fields, part.metadata));
-	let metaChanges = $state<MetaValues | null>(null);
-	const metaNow = $derived(metaChanges ?? metaBase);
+	const noMeta = (): MetaChanges => ({ text: {}, bool: {} });
+	let metaChanges = $state<MetaChanges>(noMeta());
+	const metaNow = $derived(withChanges(metaBase, metaChanges));
 	const metaDirty = $derived(
-		metaChanges !== null && JSON.stringify(metaChanges) !== JSON.stringify(metaBase)
+		Object.keys(metaChanges.text).length > 0 ||
+			Object.keys(metaChanges.bool).length > 0 ||
+			metaChanges.extra !== undefined
 	);
-	function setMeta(fn: (m: MetaValues) => void) {
-		const next = $state.snapshot(metaNow) as MetaValues;
-		fn(next);
-		metaChanges = next;
+	function setText(key: string, v: string) {
+		if (v === (metaBase.text[key] ?? '')) delete metaChanges.text[key];
+		else metaChanges.text[key] = v;
+	}
+	function setBool(key: string, v: boolean) {
+		if (v === (metaBase.bool[key] ?? false)) delete metaChanges.bool[key];
+		else metaChanges.bool[key] = v;
+	}
+	function setExtra(v: string) {
+		if (v === metaBase.extra) delete metaChanges.extra;
+		else metaChanges.extra = v;
 	}
 
 	const dirty = $derived(Object.keys(changes).length > 0 || metaDirty);
@@ -115,7 +125,7 @@
 	$effect(() => {
 		if (!editing) {
 			changes = {};
-			metaChanges = null;
+			metaChanges = noMeta();
 			error = null;
 		}
 	});
@@ -126,7 +136,7 @@
 		const open = can;
 		untrack(() => {
 			for (const k of Object.keys(changes) as Key[]) if (!open.has(k)) delete changes[k];
-			if (!open.has('metadata')) metaChanges = null;
+			if (!open.has('metadata')) metaChanges = noMeta();
 		});
 	});
 
@@ -156,6 +166,8 @@
 		error = null;
 		const body: Parameters<typeof opal.parts.update>[0] = { id: part.id };
 		const c = changes;
+		// DONE can drop the changes while SAVE waits, so SAVE works from its own copy.
+		const custom = metaDirty ? ($state.snapshot(metaChanges) as MetaChanges) : null;
 		if (c.name !== undefined) body.name = c.name.trim();
 		if (c.tier !== undefined) body.tier = c.tier;
 		if (c.unitOfMeasure !== undefined) body.unitOfMeasure = c.unitOfMeasure.trim();
@@ -174,13 +186,6 @@
 		// Tooling off clears the interval it carried.
 		if (c.isTooling === false && part.calibrationIntervalDays !== null)
 			body.calibrationIntervalDays = null;
-		try {
-			// Metadata is checked whole, so it goes only when one of its fields changed.
-			if (metaDirty && metaChanges) body.metadata = buildMetadata(fields, metaChanges);
-		} catch (err) {
-			error = (err as Error).message;
-			return;
-		}
 		if (c.tier !== undefined) {
 			const ok = await confirm({
 				title: `Change tier to T${c.tier}`,
@@ -192,10 +197,17 @@
 		}
 		busy = true;
 		try {
+			// Metadata is checked and stored whole, so it goes only when one of its fields changed, and
+			// over the part as it is now: another person's change to another field stays.
+			if (custom) {
+				const now = (await opal.parts.get({ id: part.id })).metadata;
+				const next = withChanges(metaValues(fields, now), custom);
+				body.metadata = buildMetadata(fields, next, now);
+			}
 			await opal.parts.update(body);
 			await invalidateAll();
 			changes = {};
-			metaChanges = null;
+			metaChanges = noMeta();
 			toast.success('Saved');
 		} catch (err) {
 			error =
@@ -398,12 +410,8 @@
 							field={f}
 							id={`cf-${f.key}`}
 							class="h-7"
-							bind:text={
-								() => metaNow.text[f.key] ?? '', (v) => setMeta((m) => (m.text[f.key] = v ?? ''))
-							}
-							bind:checked={
-								() => metaNow.bool[f.key] ?? false, (v) => setMeta((m) => (m.bool[f.key] = v))
-							}
+							bind:text={() => metaNow.text[f.key] ?? '', (v) => setText(f.key, v ?? '')}
+							bind:checked={() => metaNow.bool[f.key] ?? false, (v) => setBool(f.key, v)}
 						/>
 					{:else if show(meta[f.key])}{show(meta[f.key])}{:else}<span class="text-quiet">—</span
 						>{/if}
@@ -416,7 +424,7 @@
 						aria-label="Other metadata (JSON)"
 						rows={2}
 						spellcheck={false}
-						bind:value={() => metaNow.extra, (v) => setMeta((m) => (m.extra = v))}
+						bind:value={() => metaNow.extra, setExtra}
 					/>
 				</DetailRow>
 			{:else}

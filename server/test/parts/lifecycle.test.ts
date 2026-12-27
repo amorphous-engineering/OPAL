@@ -4,6 +4,7 @@ import { auditLog } from '../../src/db/schema/index.ts';
 import { numbersFor } from '../../src/services/org/project.ts';
 import { AGENT_ACTIVATION_SETTING, ensurePartsActive } from '../../src/services/parts/lifecycle.ts';
 import { registerPartReference } from '../../src/services/parts/references.ts';
+import { createTestProject } from '../helpers/project.ts';
 import { setup } from './helpers.ts';
 
 describe('part lifecycle', () => {
@@ -92,6 +93,24 @@ describe('part lifecycle', () => {
 		expect(res.status).toBe(409);
 		expect(res.json.message).toContain('used_in_assemblies');
 		expect((await api('DELETE', `/parts/${asm.id}`)).status).toBe(409);
+	});
+
+	test('a draft that an issue links or a risk names as its asset cannot be deleted', async () => {
+		const { api, create, db } = await setup();
+		const projectId = createTestProject(db).id;
+		const linked = await create({ name: 'Linked' });
+		const asset = await create({ name: 'Asset' });
+		const i = (await api('POST', '/issues', { projectId, title: 'x', links: [{ kind: 'part', targetId: linked.id }] })).json;
+		const r = (await api('POST', '/risks', { projectId, title: 'x', assetPartId: asset.id })).json;
+		for (const [p, references] of [[linked, { issues: 1 }], [asset, { risks: 1 }]] as const) {
+			expect((await api('GET', `/parts/${p.id}/detail`)).json).toMatchObject({ deletable: false, references });
+			expect((await api('DELETE', `/parts/${p.id}`)).status).toBe(409);
+		}
+		expect((await api('GET', `/issues/${i.id}`)).json.links).toHaveLength(1);
+		expect((await api('GET', `/risks/${r.id}`)).json.assetPartId).toBe(asset.id);
+		// The reference goes first, then the draft.
+		await api('PATCH', `/risks/${r.id}`, { assetPartId: null });
+		expect((await api('DELETE', `/parts/${asset.id}`)).status).toBe(200);
 	});
 
 	test('a reference from another area blocks the delete', async () => {

@@ -178,6 +178,8 @@ export interface DocConsumption {
 	usage_type: string;
 	step_execution_id: number | null;
 	step_number: string | null;
+	/** Taken out again and back in stock. */
+	put_back: boolean;
 }
 
 export interface DocStep {
@@ -272,9 +274,10 @@ export interface DocOp {
 		}[];
 		can_release: boolean;
 		can_edit: boolean;
+		can_delete: boolean;
 	} | null;
 	waiting_on_ops: string[];
-	/** OP ids this OP waits on (authoring; `waiting_on_ops` carries their numbers). */
+	/** OP ids this OP waits on, done or not (`waiting_on_ops` carries the numbers). */
 	depends_on?: number[];
 	holds: DocHold[];
 	open_ncs: { id: number; issue_number: string; title: string }[];

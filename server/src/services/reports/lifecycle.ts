@@ -33,13 +33,14 @@ import { type Ctx, actorUserId } from '../../context.ts';
 import { type Db, openDb } from '../../db/client.ts';
 import type { AuthSettingKey } from '../../db/schema/auth.ts';
 import { loadDevSchema } from '../../db/dev.ts';
-import { apiToken, authSetting, notification, part, passkeyCredential, user } from '../../db/schema/index.ts';
+import { apiToken, authSetting, notification, part, passkeyCredential, plugin, user } from '../../db/schema/index.ts';
 import { serialized } from '../../registry.ts';
 import { insert, remove, update } from '../../write.ts';
 import { startSession } from '../auth/sessions.ts';
 import { reissueSetupCode } from '../auth/setup-code.ts';
 import { plainSetting, writeSetting } from '../auth/settings.ts';
 import { upsertProfile } from '../org/profiles.ts';
+import { runtime } from '../plugins/runtime.ts';
 import { ensureFts } from '../platform/search.ts';
 import { storeNumbersAtFullWidth } from '../../db/full-width-numbers.ts';
 import { renameCheckboxFields } from '../../db/boolean-fields.ts';
@@ -298,12 +299,23 @@ export function factoryReset(ctx: Ctx, confirm: string): void {
 		setEnv('OPAL_DATA_DIR', h.env.OPAL_DATA_DIR);
 		setEnv('OPAL_DB_FILE', h.env.OPAL_DB_FILE);
 		h.demo = false;
+		// A plugin holds the erased organization's settings in its environment, and its log can show them.
+		// Not stopAll: it waits for the write queue, which this holds.
+		const keys = live.select({ key: plugin.key }).from(plugin).all();
+		await Promise.all(keys.map(({ key }) => runtime().forget(key)));
 		(live.$client as Database).close();
 		removeDemoFiles(h);
 		unlinkSqlite(h.dbPath);
 		removeSnapshots(h.dbPath);
-		// Attachments: the content-addressed blobs and the avatars.
-		for (const sub of ['blobs', 'avatars']) rmSync(join(dataRoot, sub), { recursive: true, force: true });
+		// Attachments (the content-addressed blobs and the avatars), and the code and state of plugins.
+		for (const sub of ['blobs', 'avatars', 'plugins', 'plugin-data']) {
+			try {
+				rmSync(join(dataRoot, sub), { recursive: true, force: true });
+			} catch (e) {
+				// A plugin can leave a folder nobody may read. The new database must still open.
+				console.error(`The factory reset could not remove ${join(dataRoot, sub)}: ${(e as Error).message}. Remove it by hand.`);
+			}
+		}
 		// What a 1.x import left: the old database, whose users and hashes are the erased organization's.
 		for (const f of ['opal.legacy.db', 'opal.legacy.db-wal', 'opal.legacy.db-shm', 'import-report.txt', 'import-report.json']) {
 			rmSync(join(dataRoot, f), { force: true });

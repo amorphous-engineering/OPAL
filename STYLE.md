@@ -75,8 +75,9 @@ The left end of the status bar always shows one small fill:
 
 STALE latches. Even one short drop stays on the ticker with its times, because what is on screen may
 have missed something. Pressing it reloads the page's data and clears it. A failed health check while
-the server still answers also shows as STALE, with the reason beside it. A healthy connection stays
-visible, because a missing indicator proves nothing.
+the server still answers also shows as STALE, with the reason beside it. A hidden tab closes its live
+updates and opens them again when it shows. That is not a drop, because the tab then catches up. A
+healthy connection stays visible, because a missing indicator proves nothing.
 
 ## Keys and actions
 
@@ -92,6 +93,9 @@ action reads like the record numbers beside it.
 | Quiet bank | `KeyBank quiet` | Row tools. Flat and grey until the row is hovered or holds the focus |
 
 - An inert key is flat and readable, with no shadow and no half-faded blue.
+- The box on a short step's row is a blank to fill in: an empty outline key, 28px, or 44px under a finger.
+  It is never filled and never carries a check mark, not even on the current step. Inert, it keeps a
+  quiet outline, so it still reads as a box.
 - A red key appears only as the commit inside a confirmation.
 - `ActionLink` is being retired: the template editor no longer uses it, and the other pages follow.
 - Strikes (void, cancel, deactivate) go under MORE.

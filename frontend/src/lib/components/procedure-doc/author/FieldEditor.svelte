@@ -9,7 +9,7 @@
 	import { specFromLabel, specText, zDecimal, zSpec, SPEC_KINDS } from '@opal/shared';
 	import type { Spec, SpecKind } from '@opal/shared';
 	import UnitPicker from '#lib/components/opal/UnitPicker.svelte';
-	import { useDoc } from '../controller.js';
+	import { useDoc, type SpecDraft } from '../controller.js';
 	import type { DocField, DocStep } from '../types.js';
 
 	let { step, index }: { step: DocStep; index: number } = $props();
@@ -47,8 +47,9 @@
 	// The key (f.name) is fixed when the field is added; the label is free text.
 	const setLabel = (label: string) => patch({ label });
 
-	// The spec editor keeps its own strings: half-typed numbers are not a spec yet. The stored
-	// spec changes only when the strings make a valid one.
+	// The spec editor works on strings: half-typed numbers are not a spec yet. The stored spec
+	// changes only when the strings make a valid one. The store holds the strings, so they and the
+	// NOT SAVED mark outlive this row (preview, collapse, another tab).
 	const KIND_LABELS: Record<SpecKind | 'none', string> = {
 		none: 'NO SPEC',
 		range: 'RANGE',
@@ -71,14 +72,6 @@
 		max: [['upper', 'Upper']],
 		reference: [['nominal', 'Nominal']]
 	};
-	interface SpecDraft {
-		kind: SpecKind | 'none';
-		lower: string;
-		upper: string;
-		nominal: string;
-		plus: string;
-		minus: string;
-	}
 	const draftOf = (s: Spec | undefined): SpecDraft => ({
 		kind: s?.kind ?? 'none',
 		lower: '',
@@ -88,7 +81,7 @@
 		minus: '',
 		...(s ?? {})
 	});
-	let draft = $state<SpecDraft>(draftOf(undefined));
+	const draft = $derived((f && au.typedSpec(step, f.name)) ?? draftOf(f?.spec));
 
 	function build(d: SpecDraft): { spec?: Spec; errors: Partial<Record<keyof SpecDraft, string>> } {
 		if (d.kind === 'none') return { errors: {} };
@@ -108,19 +101,20 @@
 	}
 	const built = $derived(build(draft));
 
-	// Follow the stored spec when it changes from outside (SUGGEST, CONVERT, undo).
-	$effect(() => {
-		const stored = f?.spec;
-		if (stored && JSON.stringify(stored) !== JSON.stringify(built.spec)) draft = draftOf(stored);
-	});
+	/** A spec takes the place of the older limits: the server refuses a field that has both. */
+	const setSpec = (spec: Spec, more: Partial<DocField> = {}) =>
+		patch({ ...more, spec }, ['min', 'max']);
 
 	function editSpec(p: Partial<SpecDraft>) {
-		const prevKind = draft.kind;
-		draft = { ...draft, ...p };
-		if (draft.kind === 'none') return patch({}, ['spec']);
-		const b = build(draft);
-		if (b.spec) patch({ spec: b.spec });
-		else if (draft.kind !== prevKind) patch({}, ['spec']);
+		const next = { ...draft, ...p };
+		const b = build(next);
+		if (b.spec) setSpec(b.spec);
+		else if (next.kind !== draft.kind) patch({}, ['spec']);
+		const error =
+			next.kind === 'none' || b.spec
+				? null
+				: (Object.values(b.errors)[0] ?? 'The spec is not complete');
+		au.typeSpec(step, f.name, next, error);
 	}
 
 	const legacy = $derived(f && f.type === 'number' && !f.spec && (f.min != null || f.max != null));
@@ -131,19 +125,16 @@
 				: f.min != null
 					? { kind: 'min', lower: String(f.min) }
 					: { kind: 'max', upper: String(f.max) };
-		patch({ spec }, ['min', 'max']);
-		draft = draftOf(spec);
+		setSpec(spec);
 	}
 
 	const suggestion = $derived(f?.type === 'number' ? specFromLabel(f.label ?? '') : null);
 	function applySuggestion() {
 		if (!suggestion?.spec) return;
-		patch({
+		setSpec(suggestion.spec, {
 			label: suggestion.label,
-			spec: suggestion.spec,
 			...(suggestion.unit ? { unit: suggestion.unit } : {})
 		});
-		draft = draftOf(suggestion.spec);
 	}
 
 	function move(dir: -1 | 1) {

@@ -56,13 +56,15 @@ export const load: PageLoad = async ({ fetch, url }) => {
 	};
 
 	try {
-		const locations = await client.inventory.locations({});
 		if (view === 'parts') {
 			const sort = (STOCK_BY_PART_SORT_KEYS as readonly string[]).includes(sortParam)
 				? (sortParam as (typeof STOCK_BY_PART_SORT_KEYS)[number])
 				: 'part';
 			const order = dir === 'desc' ? 'desc' : 'asc';
-			const list = await client.inventory.byPart({ ...base, sort, order });
+			const [locations, list] = await Promise.all([
+				client.inventory.locations({}),
+				client.inventory.byPart({ ...base, sort, order })
+			]);
 			return {
 				...result,
 				sort,
@@ -79,17 +81,21 @@ export const load: PageLoad = async ({ fetch, url }) => {
 			: 'createdAt';
 		const order =
 			dir === 'asc' ? 'asc' : dir === 'desc' ? 'desc' : sort === 'createdAt' ? 'desc' : 'asc';
-		const list = await client.inventory.list({
-			...base,
-			sort,
-			order,
-			sourceType: (source || undefined) as 'purchase' | undefined,
-			hasStock: depleted ? undefined : true,
-			attention: flag === 'attention' ? true : undefined,
-			expired: flag === 'expired' ? true : undefined,
-			expiringSoon: flag === 'expiring' ? true : undefined,
-			calibrationOverdue: flag === 'calibration' ? true : undefined
-		});
+		const [locations, list] = await Promise.all([
+			client.inventory.locations({}),
+			client.inventory.list({
+				...base,
+				sort,
+				order,
+				sourceType: (source || undefined) as 'purchase' | undefined,
+				// These two flags leave out stock that is gone, and include a gauge installed in a unit.
+				hasStock: depleted || flag === 'attention' || flag === 'calibration' ? undefined : true,
+				attention: flag === 'attention' ? true : undefined,
+				expired: flag === 'expired' ? true : undefined,
+				expiringSoon: flag === 'expiring' ? true : undefined,
+				calibrationOverdue: flag === 'calibration' ? true : undefined
+			})
+		]);
 		return {
 			...result,
 			sort,

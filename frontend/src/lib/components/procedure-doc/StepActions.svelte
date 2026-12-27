@@ -18,19 +18,22 @@
 	const workable = $derived(step.status === 'pending' || step.status === 'in_progress');
 	const slot = $derived(step.signoffs?.[0]);
 	const held = $derived(step.complete_blockers.filter((b) => b.kind === 'nc' && b.issue_id));
-	// A short step completes from the tick on its row, so its opened body has no COMPLETE.
+	// A short step completes from the box on its row, so its opened body has no COMPLETE.
 	const completes = $derived(
 		workable && !!a.sign && !!slot && isRoutine(step, op) && !isShort(step, op)
 	);
 	const canSkip = $derived(workable && !!a.skip && step.skip_blockers.length === 0);
-	const issueHref = $derived(isTerminal(step.status) ? undefined : a.issueHref?.(step));
+	// A draft redline is pencil: an issue on it would keep the draft from being changed or deleted.
+	const draft = $derived(!!op.redline && op.redline.released_at === null);
+	const issueHref = $derived(isTerminal(step.status) || draft ? undefined : a.issueHref?.(step));
 
 	let busy = $state(false);
 	let skipping = $state(false);
 	let reason = $state('');
 
-	async function complete() {
-		if (!a.sign || busy) return;
+	async function complete(e: MouseEvent) {
+		// The second click of a double click lands on the next step, which opened under the pointer.
+		if (!a.sign || busy || e.detail > 1) return;
 		busy = true;
 		try {
 			await a.sign(step, 0);

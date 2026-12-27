@@ -42,10 +42,10 @@ describe('work that can sit silent past the idle timeout', () => {
 		}
 	});
 
-	// At idleTimeout 1, Bun closes an idle socket about 4 s in, so these two wait that long. They wait together.
-	test.concurrent('an anonymous request that stops partway through its body is closed by the idle timeout', async () => {
+	// At idleTimeout 1, Bun closes an idle socket about 4 s in, so these wait that long. They wait together.
+	test.concurrent.each(['an anonymous request', 'a request from an administrator'])('%s that stops partway through its body is closed by the idle timeout', async (who) => {
 		const s = await setup();
-		s.setActor({ kind: 'anonymous' });
+		if (who === 'an anonymous request') s.setActor({ kind: 'anonymous' });
 		const server = Bun.serve({
 			port: 0,
 			hostname: '127.0.0.1',
@@ -65,6 +65,8 @@ describe('work that can sit silent past the idle timeout', () => {
 						resolve(true);
 					});
 					sock.on('error', () => undefined);
+					// A refusal arrives before the body ends. Node reports the close only once it is read.
+					sock.resume();
 					sock.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{`);
 				});
 			expect(await Promise.all([closes('/api/plugins/preview'), closes('/api/plugins/install')])).toEqual([true, true]);

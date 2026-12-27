@@ -6,12 +6,12 @@
  * spellings; writes store camelCase. Keys this module does not know (the Onshape block)
  * stay in the blob untouched.
  */
-import { FALLBACK_SCHEME, numberCodec, showVariant, variantFormat, type NumberCodec, OpalError, STORED_DIGITS, type PartNumbering, type OrgSettings, type Tier, type zOrgSettingsInput, notFound } from '@opal/shared';
+import { FALLBACK_SCHEME, numberCodec, showVariant, variantFormat, variantJoinerOf, type NumberCodec, OpalError, STORED_DIGITS, type PartNumbering, type PartNumberScheme, type OrgSettings, type Tier, type zOrgSettingsInput, notFound } from '@opal/shared';
 import { inArray } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Ctx } from '../../context.ts';
 import type { Db } from '../../db/client.ts';
-import { part } from '../../db/schema/index.ts';
+import { part, retiredPartNumber } from '../../db/schema/index.ts';
 import { getSetting, setSetting } from './settings.ts';
 
 export const PROJECT_CONFIG_KEY = 'project_config';
@@ -129,11 +129,30 @@ export function fallbackPartNumber(tierLevel: number, sequence: number): string 
 	return `PN-${tierLevel}-${String(sequence).padStart(STORED_DIGITS, '0')}`;
 }
 
-/** The joiner before a variant code (`-` of `F-1337-002`), rendered. */
-export function variantJoiner(config: OrgSettings | null): string {
-	const n = config?.partNumbering ?? FALLBACK_SCHEME;
-	return variantFormat(n.format).joiner.replaceAll('{sep}', n.separator);
-}
+const schemeOf = (config: OrgSettings | null): PartNumberScheme =>
+	config
+		? {
+				prefix: config.partNumbering.prefix,
+				separator: config.partNumbering.separator,
+				format: config.partNumbering.format,
+				tiers: config.tiers.map(({ level, code, name }) => ({ level, code, name }))
+			}
+		: FALLBACK_SCHEME;
+
+/** The joiner before a variant code (`-` of `F-1337-002`) in a new number. */
+export const variantJoiner = (config: OrgSettings | null): string => variantJoinerOf(schemeOf(config));
+
+/**
+ * Earlier schemes that part numbers on record were made by, oldest first. See `keepScheme`. They
+ * stay as the version that stored them wrote them, so a field it did not know gets its default.
+ */
+const formerSchemes = (db: Db): PartNumberScheme[] =>
+	((readProjectBlob(db)?.formerSchemes as Partial<PartNumberScheme>[] | undefined) ?? []).map((s) => ({
+		prefix: s.prefix ?? DEFAULT_NUMBERING.prefix,
+		separator: s.separator ?? DEFAULT_NUMBERING.separator,
+		format: s.format ?? DEFAULT_NUMBERING.format,
+		tiers: s.tiers ?? []
+	}));
 
 const codecs = new WeakMap<Db, { raw: string | null; codec: NumberCodec }>();
 
@@ -143,14 +162,7 @@ export function numbersFor(db: Db): NumberCodec {
 	const hit = codecs.get(db);
 	if (hit && hit.raw === raw) return hit.codec;
 	const config = getOrgSettings(db);
-	const codec = config
-		? numberCodec(config.partNumbering.sequenceDigits, {
-				prefix: config.partNumbering.prefix,
-				separator: config.partNumbering.separator,
-				format: config.partNumbering.format,
-				tiers: config.tiers
-			})
-		: numberCodec(DEFAULT_NUMBERING.sequenceDigits, FALLBACK_SCHEME);
+	const codec = numberCodec((config?.partNumbering ?? DEFAULT_NUMBERING).sequenceDigits, schemeOf(config), formerSchemes(db));
 	codecs.set(db, { raw, codec });
 	return codec;
 }
@@ -184,11 +196,42 @@ function buildConfig(input: ConfigInput, existing: OrgSettings | null): OrgSetti
 	};
 }
 
+/**
+ * The earlier schemes to store with `next`. The scheme in force joins them when `next` cannot read
+ * a part number on record: without it that number shows its stored digits and no longer resolves.
+ */
+function keepScheme(db: Db, next: OrgSettings): PartNumberScheme[] {
+	const same = (a: PartNumberScheme, b: PartNumberScheme) => JSON.stringify(a) === JSON.stringify(b);
+	const current = schemeOf(getOrgSettings(db));
+	const scheme = schemeOf(next);
+	const stored = formerSchemes(db);
+	const former = stored.filter((s) => !same(s, scheme));
+	if (same(current, scheme)) return former;
+	// There and back, because a short format also shortens the digits inside another scheme's
+	// number. At one digit too, so that a number also reads after the display gets narrower.
+	const widths = [1, next.partNumbering.sequenceDigits];
+	const reads = (codec: NumberCodec, pn: string) => {
+		const shown = codec.display(pn);
+		return (shown !== pn || codec.width === STORED_DIGITS) && codec.canonical(shown) === pn;
+	};
+	const before = [numberCodec(1, current), numberCodec(1, current, stored)];
+	const after = widths.map((w) => numberCodec(w, scheme, former));
+	const lost = [part.internalPn, retiredPartNumber.internalPn].some((c) =>
+		db
+			.select({ pn: c })
+			.from(c.table)
+			.all()
+			.some(({ pn }) => before.some((c) => reads(c, pn)) && !after.every((c) => reads(c, pn)))
+	);
+	return lost ? [...former, current] : former;
+}
+
 function save(ctx: Ctx, config: OrgSettings): void {
+	const formerSchemes = keepScheme(ctx.db, config);
 	// Keep keys this module does not own (the Onshape block) exactly as stored.
 	const blob = { ...(readProjectBlob(ctx.db) ?? {}) };
 	for (const k of ['part_numbering', 'custom_fields']) delete blob[k];
-	setSetting(ctx, PROJECT_CONFIG_KEY, JSON.stringify({ ...blob, ...config }));
+	setSetting(ctx, PROJECT_CONFIG_KEY, JSON.stringify({ ...blob, ...config, formerSchemes }));
 }
 
 export function createOrgSettings(ctx: Ctx, input: ConfigInput): OrgSettings {

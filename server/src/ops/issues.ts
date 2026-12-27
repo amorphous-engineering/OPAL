@@ -1,7 +1,8 @@
 import { contracts } from '@opal/shared';
-import { ne } from 'drizzle-orm';
-import { issue, issueComment } from '../db/schema/index.ts';
+import { eq, ne } from 'drizzle-orm';
+import { issue, issueComment, issueLink } from '../db/schema/index.ts';
 import { type Impl, implement } from '../registry.ts';
+import { registerPartReference } from '../services/parts/references.ts';
 import { registerEntity, registerSearchable } from '../services/platform/index.ts';
 import * as issues from '../services/issues/service.ts';
 
@@ -24,6 +25,12 @@ registerSearchable({
 		href: `/issues/${r.id}`,
 		status: r.status
 	})
+});
+
+// The foreign key would drop the link with the part, so the part stays while an issue names it.
+registerPartReference({
+	name: 'issues',
+	count: (ctx, partId) => ctx.db.select({ id: issueLink.id }).from(issueLink).where(eq(issueLink.partId, partId)).all().length
 });
 
 export const issuesImpls = [

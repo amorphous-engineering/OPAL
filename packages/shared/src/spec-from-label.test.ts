@@ -60,6 +60,14 @@ describe('specFromLabel', () => {
 		});
 	});
 
+	test('megohms in a label are not read as milliohms', () => {
+		expect(specFromLabel('Insulation resistance (min 100 MΩ)')).toEqual({
+			unit: 'megohm',
+			spec: { kind: 'min', lower: '100' },
+			label: 'Insulation resistance'
+		});
+	});
+
 	test('a spec with an unknown unit keeps the spec and gives no unit', () => {
 		const r = specFromLabel('Depth (spec 1-2)');
 		expect(r?.unit).toBeUndefined();

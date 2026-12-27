@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { procedureVersion } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 /** A published procedure whose first step declares these slots. */
@@ -77,6 +79,29 @@ describe('routine work is implicit', () => {
 		const step = (await t.doc(e.id)).ops[0].step;
 		expect(step.completed).toMatchObject({ initials: expect.any(String), at: expect.any(String) });
 		expect(step.completed.by).not.toBeNull();
+	});
+
+	test('an older version with data fields on an OP that has steps still runs: its sign-off records the values', async () => {
+		const t = await setup();
+		const p = await t.proc('Older');
+		const signed = await t.step(p.id, 'Signed', { signoffs: [{ role: null }] });
+		await t.step(p.id, 'a', { parentId: signed.id });
+		const plain = await t.step(p.id, 'Plain');
+		await t.step(p.id, 'b', { parentId: plain.id });
+		const v = await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const row = t.db.select().from(procedureVersion).where(eq(procedureVersion.id, v.id)).get()!;
+		const dataSchema = { fields: [{ name: 'd', type: 'text' as const, required: true }] };
+		const steps = row.content.steps.map((x) => (x.parentId === null ? { ...x, dataSchema } : x));
+		t.db.update(procedureVersion).set({ content: { ...row.content, steps } }).where(eq(procedureVersion.id, v.id)).run();
+
+		const e = await t.cut(p.id);
+		await t.complete(e.id, '1.1');
+		expect((await t.sign(e.id, '1', 0)).status).toBe(422);
+		expect((await t.sign(e.id, '1', 0, { dataCaptured: { d: 'ok' } })).status).toBe(200);
+		expect((await t.doc(e.id)).ops[0].step.dataCaptured).toEqual({ d: 'ok' });
+		// Nobody signs this OP, so it completes with its step as before.
+		await t.complete(e.id, '2.1');
+		expect((await t.get(e.id)).status).toBe('completed');
 	});
 
 	test('the report lists no signature for a routine step, and the operator stamps it', async () => {

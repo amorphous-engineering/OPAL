@@ -53,6 +53,16 @@ describe('out-of-spec capture', () => {
 		expect((await t.complete(e.id, '1', { dataCaptured: { depth: 12.3 } })).status).toBe(200);
 	});
 
+	test('a void NC does not explain an out-of-spec value', async () => {
+		const t = await setup();
+		const e = await specProc(t);
+		const nc = (await t.nc(e.id, '1', { containment: 'advisory' })).json;
+		await t.ok('POST', `/issues/${nc.id}/void`, { reason: 'wrong step' });
+		const r = await t.complete(e.id, '1', { dataCaptured: { depth: 12.3 } });
+		expect(r.status).toBe(409);
+		expect(r.json.message).toContain('is out of spec');
+	});
+
 	test('a value changed back into spec completes without a note', async () => {
 		const t = await setup();
 		const e = await specProc(t);
@@ -73,6 +83,17 @@ describe('out-of-spec capture', () => {
 		const e = await specProc(t, [{ name: 'depth', type: 'number', required: true, unit: 'in', spec: RANGE }]);
 		expect((await t.complete(e.id, '1', {})).status).toBe(422);
 		expect((await t.complete(e.id, '1', { dataCaptured: { depth: 'abc' } })).json.fields.depth).toContain('invalid number');
+	});
+
+	test('a number field takes a number or a plain decimal, and nothing else passes the spec', async () => {
+		const t = await setup();
+		const e = await specProc(t, [{ name: 'depth', type: 'number', required: true, unit: 'in', spec: RANGE }]);
+		for (const v of [true, [999], '1e3', '0x3E7', 'Infinity']) {
+			expect((await t.complete(e.id, '1', { dataCaptured: { depth: v } })).json.fields?.depth).toContain('invalid number');
+		}
+		expect((await t.complete(e.id, '1', { dataCaptured: { depth: '  ' } })).json.fields?.depth).toContain('is required');
+		expect((await t.complete(e.id, '1', { dataCaptured: { depth: 1e21 } })).status).toBe(409);
+		expect((await t.complete(e.id, '1', { dataCaptured: { depth: '12.250' } })).status).toBe(200);
 	});
 
 	test('the document lists the out_of_spec blocker only when the stored value is out of spec and unexplained', async () => {

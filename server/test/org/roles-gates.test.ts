@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { auditLog, roleGate, role as roleT } from '../../src/db/schema/index.ts';
 import { holdsGate } from '../../src/services/org/gates.ts';
 import { canonicalRoleName, holdsSlotRole, roleNamesOf } from '../../src/services/org/roles.ts';
+import { setup as shopSetup } from '../execution/helpers.ts';
 import { setup } from './helpers.ts';
 
 describe('system roles', () => {
@@ -244,5 +245,51 @@ describe('role names in sign-off slots', () => {
 		await call(admin, 'PUT', `/users/${bob.id}/roles`, { roleIds: [w.id] });
 		await call(admin, 'DELETE', `/roles/${w.id}`);
 		expect(holdsSlotRole(roleNamesOf(db, bob.id), 'Welder')).toBe(false);
+	});
+});
+
+describe('renaming a role that sign-offs name', () => {
+	async function world() {
+		const t = await shopSetup();
+		const welder = await t.ok('POST', '/roles', { name: 'Welder' });
+		await t.ok('PUT', `/users/${t.ben.id}/roles`, { roleIds: [welder.id] });
+		const p = await t.proc('Weldment');
+		const rename = (name: string) => t.call('PATCH', `/roles/${welder.id}`, { name });
+		return { t, p, welder, rename };
+	}
+
+	test('a published version keeps the name, so the holder still signs its work orders', async () => {
+		const { t, p, rename } = await world();
+		await t.step(p.id, 'Weld', { signoffs: [{ role: 'Welder' }] });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		const refused = await rename('Certified welder');
+		expect(refused.status).toBe(409);
+		expect(refused.json).toMatchObject({ error: 'role_in_use' });
+		expect(refused.json.message).toContain(`${p.templateNumber} v1`);
+		expect((await t.complete(e.id, '1', {}, t.benActor)).status).toBe(200);
+	});
+
+	test('a version that is no longer current counts, because a work order can still run it', async () => {
+		const { t, p, rename } = await world();
+		const s = await t.step(p.id, 'Weld', { signoffs: [{ role: 'Welder' }] });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		await t.ok('PATCH', `/procedures/${p.id}/steps/${s.id}`, { signoffs: [{ role: null }] });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		expect((await rename('Certified welder')).json.error).toBe('role_in_use');
+	});
+
+	test('a draft step keeps the name until its sign-off names another role', async () => {
+		const { t, p, rename } = await world();
+		const s = await t.step(p.id, 'Weld', { signoffs: [{ role: null }, { role: 'Welder' }] });
+		expect((await rename('Certified welder')).json.message).toContain(`the draft of ${p.templateNumber}`);
+		await t.ok('PATCH', `/procedures/${p.id}/steps/${s.id}`, { signoffs: [{ role: null }] });
+		expect((await rename('Certified welder')).status).toBe(200);
+	});
+
+	test('only the case of the name can change while a sign-off names it', async () => {
+		const { t, p, rename } = await world();
+		await t.step(p.id, 'Weld', { signoffs: [{ role: 'Welder' }] });
+		expect((await rename('WELDER')).status).toBe(200);
 	});
 });

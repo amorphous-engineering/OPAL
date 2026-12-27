@@ -15,9 +15,10 @@ import {
 	type zRiskCreate,
 	type zRiskUpdate
 } from '@opal/shared';
-import { type SQL, and, asc, count, desc, eq, gte, inArray, like, lte, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { actorUserId, type Ctx } from '../../context.ts';
+import type { Db } from '../../db/client.ts';
 import {
 	auditLog,
 	issue,
@@ -29,7 +30,10 @@ import {
 } from '../../db/schema/index.ts';
 import { insert, remove, update as writeUpdate } from '../../write.ts';
 import { nextDesignator } from '../designators.ts';
+import { textMatch } from '../platform/search.ts';
 import { projectRefs, requireActiveProject } from '../org/projects.ts'; // added by projects
+import { ticketState } from '../issues/state.ts';
+import { requireIssueLines } from './line-rules.ts';
 import {
 	type RiskRow,
 	blank,
@@ -162,6 +166,7 @@ export function hydrate(ctx: Ctx, rows: RiskRow[]): Risk[] {
 					issueNumber: l.issue.issueNumber,
 					title: l.issue.title,
 					status: l.issue.status,
+					ticketState: ticketState(l.issue),
 					role: l.link.riskRole!
 				})),
 			references: refs
@@ -296,12 +301,14 @@ function applyEdit(
 
 	if (
 		'acceptanceRationale' in patch &&
-		row.disposition === 'accepted' &&
+		(row.disposition === 'accepted' || (row.disposition === 'realized' && row.acceptedAt !== null)) &&
 		patch.acceptanceRationale !== row.acceptanceRationale
 	) {
 		throw conflict(
 			'rationale_signed',
-			'The rationale is part of the signature. Withdraw the acceptance, with a reason, to rewrite it'
+			row.disposition === 'accepted'
+				? 'The rationale is part of the signature. Withdraw the acceptance, with a reason, to rewrite it'
+				: 'The rationale is part of the signature, so a correction does not change it'
 		);
 	}
 	checkRefs(ctx, patch);
@@ -335,6 +342,20 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 			'A risk that was accepted or realized stays in the register. Close it instead'
 		);
 	}
+	// The reason it closed is on the record, so the record stays.
+	if (row.disposition === 'closed')
+		throw conflict('risk_state', `${row.riskNumber} is closed, so it stays in the register`);
+	// The foreign key would take these lines too, but with no audit row.
+	const lines = ctx.db
+		.select({ id: issueLink.id, issue })
+		.from(issueLink)
+		.innerJoin(issue, eq(issue.id, issueLink.issueId))
+		.where(eq(issueLink.riskId, id))
+		.all();
+	for (const l of lines) requireIssueLines(l.issue);
+	const refs = ctx.db.select({ id: riskReference.id }).from(riskReference).where(eq(riskReference.riskId, id)).all();
+	for (const l of lines) remove(ctx, issueLink, l.id);
+	for (const x of refs) remove(ctx, riskReference, x.id);
 	remove(ctx, risk, id);
 	return { ok: true };
 }
@@ -344,10 +365,9 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 const scoreSql = sql`(${risk.probability} * ${risk.impact})`;
 const residualSql = sql`(CASE WHEN ${risk.residualProbability} IS NOT NULL AND ${risk.residualImpact} IS NOT NULL THEN ${risk.residualProbability} * ${risk.residualImpact} END)`;
 
-export function where(f: RiskFilters): SQL | undefined {
-	const q = f.q?.trim();
+export function where(db: Db, f: RiskFilters): SQL | undefined {
 	return and(
-		q ? or(like(risk.title, `%${q}%`), like(risk.riskNumber, `%${q}%`)) : undefined,
+		textMatch(db, f.q, risk.title, risk.riskNumber),
 		f.projectId !== undefined ? eq(risk.projectId, f.projectId) : undefined, // added by projects
 		f.disposition ? eq(risk.disposition, f.disposition) : undefined,
 		f.severity === 'low' ? lte(scoreSql, 5) : undefined,
@@ -385,7 +405,7 @@ export function list(
 		limit: number;
 	}
 ) {
-	const w = where(input);
+	const w = where(ctx.db, input);
 	const total = ctx.db.select({ n: count() }).from(risk).where(w).get()?.n ?? 0;
 	const offset = Math.max(0, Number(input.cursor) || 0);
 	const rows = ctx.db
@@ -444,16 +464,30 @@ const HISTORY_FIELDS = [
 	'disposition',
 	'condition',
 	'departure',
-	'assetPartId',
-	'assetText',
+	'asset',
 	'consequence',
 	'ownerId'
 ] as const;
-const HISTORY_LABEL: Record<string, string> = { ownerId: 'owner', assetPartId: 'asset', assetText: 'asset' };
+/** A correction reaches every field, and the page promises that the earlier value stays in History. */
+const CORRECTED_FIELDS = [
+	...HISTORY_FIELDS,
+	'title',
+	'projectId',
+	'description',
+	'acceptanceRationale',
+	'watchObservable',
+	'watchThreshold',
+	'watchContingency'
+] as const;
+type HistoryField = (typeof CORRECTED_FIELDS)[number];
+const HISTORY_LABEL: Partial<Record<HistoryField, string>> = { ownerId: 'owner', projectId: 'project' };
 /** Operations whose reason is kept in `dispositionNote`; History shows it beside the change. */
 const NOTED_OPS = new Set(['risks.setDisposition', 'risks.withdrawAcceptance', 'risks.correct']);
 
-/** Every change to score, disposition, statement or owner from the audit log, newest first. */
+/**
+ * Every change to score, disposition, statement or owner from the audit log, newest first, and every
+ * change a correction made.
+ */
 export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 	load(ctx, id);
 	const entries = ctx.db
@@ -465,11 +499,13 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 	const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 	const userIds = new Set<number>();
 	const partIds = new Set<number>();
+	const projectIds = new Set<number>();
 	for (const e of entries) {
 		if (e.actorUserId) userIds.add(e.actorUserId);
 		for (const b of [obj(e.before), obj(e.after)]) {
 			if (typeof b.ownerId === 'number') userIds.add(b.ownerId);
 			if (typeof b.assetPartId === 'number') partIds.add(b.assetPartId);
+			if (typeof b.projectId === 'number') projectIds.add(b.projectId);
 		}
 	}
 	const names = new Map(
@@ -492,26 +528,32 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 					.map((p) => [p.id, p.pn] as const)
 			: []
 	);
+	const projects = projectRefs(ctx.db, [...projectIds]);
+	// Two columns name one asset, so a move from one to the other is one change.
+	const stored = (row: Record<string, unknown>, f: HistoryField) =>
+		(f === 'asset' ? (row.assetPartId ?? row.assetText) : row[f]) ?? null;
+	const shown = (f: HistoryField, v: unknown): string | number | null => {
+		if (typeof v === 'number') {
+			if (f === 'ownerId') return names.get(v) ?? null;
+			if (f === 'asset') return partNumbers.get(v) ?? null;
+			if (f === 'projectId') return projects.get(v)?.code ?? null;
+		}
+		return v as string | number | null;
+	};
 	const out: RiskHistoryRow[] = [];
 	for (const e of entries) {
 		if (e.action === 'delete') continue;
 		const before = obj(e.before);
 		const after = obj(e.after);
 		const changes: RiskHistoryRow['changes'] = [];
-		for (const f of HISTORY_FIELDS) {
-			const from = e.action === 'create' ? null : (before[f] ?? null);
-			const to = after[f] ?? null;
+		for (const f of e.op === 'risks.correct' ? CORRECTED_FIELDS : HISTORY_FIELDS) {
+			const from = e.action === 'create' ? null : stored(before, f);
+			const to = stored(after, f);
 			if (from === to) continue;
-			const named = (v: unknown) =>
-				f === 'ownerId'
-					? (names.get(v as number) ?? null)
-					: f === 'assetPartId'
-						? (partNumbers.get(v as number) ?? null)
-						: v;
 			changes.push({
 				field: HISTORY_LABEL[f] ?? f,
-				from: (from === null ? null : named(from)) as string | number | null,
-				to: (to === null ? null : named(to)) as string | number | null
+				from: shown(f, from),
+				to: shown(f, to)
 			});
 		}
 		if (!changes.length) continue;
@@ -529,12 +571,20 @@ export function history(ctx: Ctx, id: number): RiskHistoryRow[] {
 
 // ---- review stamp ----
 
-/** The entire review ceremony: "reviewed now, by me" on every risk in the set. */
+/** The entire review ceremony: "reviewed now, by me" on every live risk in the set. */
 export function reviewStamp(ctx: Ctx, input: RiskFilters & { riskIds?: number[] }) {
-	const rows = input.riskIds
-		? ctx.db.select().from(risk).where(inArray(risk.id, input.riskIds)).all()
-		: ctx.db.select().from(risk).where(where(input)).all();
-	if (!rows.length) throw notFound('Matching risks');
+	// The list shows closed and realized risks too. They are finished paper: nobody reviews them.
+	const rows = ctx.db
+		.select()
+		.from(risk)
+		.where(
+			and(
+				inArray(risk.disposition, [...RISK_LIVE_DISPOSITIONS]),
+				input.riskIds ? inArray(risk.id, input.riskIds) : where(ctx.db, input)
+			)
+		)
+		.all();
+	if (!rows.length) throw notFound('Matching live risks');
 	const reviewedAt = now();
 	const by = actorUserId(ctx.actor);
 	for (const r of rows) writeUpdate(ctx, risk, r.id, { lastReviewedAt: reviewedAt, lastReviewedById: by });

@@ -2,6 +2,7 @@
 	import { cn } from '#lib/utils.js';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
@@ -81,16 +82,26 @@
 			: undefined
 	);
 
-	// Local copies of the text fields; reset whenever the server row changes.
-	let statement = $state('');
-	let rationale = $state('');
-	let title = $state('');
-	let category = $state('');
+	// Local copies of the text fields. Every save reloads the page, often while the next field is being
+	// typed in, so a reload fills only a field that nobody changed since the last one.
+	const TEXT_FIELDS = ['title', 'statement', 'rationale', 'category'] as const;
+	type TextField = (typeof TEXT_FIELDS)[number];
+	const text = $state<Record<TextField, string>>({
+		title: '',
+		statement: '',
+		rationale: '',
+		category: ''
+	});
+	let loadedId = 0;
+	const loaded = { ...text };
 	$effect(() => {
-		statement = req.statement;
-		rationale = req.rationale ?? '';
-		title = req.title;
-		category = req.category ?? '';
+		const other = req.id !== loadedId;
+		for (const f of TEXT_FIELDS) {
+			const next = req[f] ?? '';
+			if (other || untrack(() => text[f]) === loaded[f]) text[f] = next;
+			loaded[f] = next;
+		}
+		loadedId = req.id;
 	});
 
 	type Patch = Omit<Parameters<typeof opal.requirements.update>[0], 'id'>;
@@ -105,15 +116,23 @@
 		}
 	}
 
-	function saveText(field: 'title' | 'category' | 'statement' | 'rationale', value: string) {
-		const current = (req[field] ?? '') as string;
-		if (value === current) return;
+	async function saveText(field: TextField) {
+		const value = text[field];
+		if (value === (req[field] ?? '')) return;
 		if ((field === 'title' || field === 'statement') && !value.trim()) {
 			toastError(new Error(`${field} cannot be empty`));
-			invalidateAll();
+			text[field] = req[field] ?? '';
 			return;
 		}
-		save({ [field]: value.trim() === '' ? null : value } as Patch);
+		await save({ [field]: value.trim() === '' ? null : value } as Patch);
+		// What is stored, trimmed or refused, unless more was typed in the meantime.
+		if (text[field] === value) text[field] = req[field] ?? '';
+	}
+
+	async function setParent(select: HTMLSelectElement) {
+		await save({ parentId: select.value ? Number(select.value) : null });
+		// After a refusal the stored value is the same as before, so the select does not follow it.
+		select.value = String(req.parentId ?? '');
 	}
 
 	const nowIso = () => datetimeSec(new Date());
@@ -353,9 +372,9 @@
 				<Input
 					class="h-8 w-[min(60ch,60vw)] text-lg font-semibold"
 					aria-label="Title"
-					bind:value={title}
+					bind:value={text.title}
 					maxlength={255}
-					onblur={() => saveText('title', title)}
+					onblur={() => saveText('title')}
 				/>
 			{:else}{req.title}{/if}
 		</h1>
@@ -410,9 +429,9 @@
 			<DetailRow label="Statement">
 				{#if editing}
 					<LintEditor
-						bind:value={statement}
+						bind:value={text.statement}
 						findings={req.lint}
-						onsave={(t) => saveText('statement', t)}
+						onsave={() => saveText('statement')}
 					/>
 				{:else}
 					<span>{req.statement}</span>
@@ -421,10 +440,10 @@
 			<DetailRow label="Rationale">
 				{#if editing}
 					<Textarea
-						bind:value={rationale}
+						bind:value={text.rationale}
 						rows={2}
 						placeholder="Where the number came from and what it protects"
-						onblur={() => saveText('rationale', rationale)}
+						onblur={() => saveText('rationale')}
 					/>
 				{:else if req.rationale}
 					{req.rationale}
@@ -441,10 +460,10 @@
 					{#if editing}
 						<Input
 							class="h-7"
-							bind:value={category}
+							bind:value={text.category}
 							maxlength={50}
 							placeholder="functional, performance, interface"
-							onblur={() => saveText('category', category)}
+							onblur={() => saveText('category')}
 						/>
 					{:else}{req.category ?? '—'}{/if}
 				</DetailRow>
@@ -453,8 +472,7 @@
 						<NativeSelect
 							class="w-full"
 							value={String(req.parentId ?? '')}
-							onchange={(e) =>
-								save({ parentId: e.currentTarget.value ? Number(e.currentTarget.value) : null })}
+							onchange={(e) => setParent(e.currentTarget)}
 							aria-label="Parent"
 						>
 							<NativeSelectOption value="">None (root)</NativeSelectOption>
@@ -563,7 +581,7 @@
 								})}
 							aria-label="TBR due"
 						/>
-					{:else}<Timestamp value={req.tbrDue} dateOnly />{/if}
+					{:else}<Timestamp value={req.tbrDue?.slice(0, 10)} dateOnly />{/if}
 				</DetailRow>
 				{#if req.lifecycleState === 'cancelled'}
 					<DetailRow label="Cancelled">
@@ -678,7 +696,9 @@
 								aria-label={`Verification of ${a.partName}`}
 							>
 								<NativeSelectOption value="open">OPEN</NativeSelectOption>
-								<NativeSelectOption value="verified">VERIFIED</NativeSelectOption>
+								{#if baselined || a.status === 'verified'}
+									<NativeSelectOption value="verified">VERIFIED</NativeSelectOption>
+								{/if}
 								<NativeSelectOption value="waived">WAIVED</NativeSelectOption>
 								<NativeSelectOption value="not_applicable">NOT APPLICABLE</NativeSelectOption>
 							</NativeSelect>

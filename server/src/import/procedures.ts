@@ -37,7 +37,7 @@ import {
 	warn
 } from './context.ts';
 
-/** Far above any step id AUTOINCREMENT will reach, so it never names a later draft step. */
+/** Far above any step id of 1.x, so it never names a live step. The id counter starts above it. */
 const NO_LIVE_STEP = 1_000_000_000;
 
 /**

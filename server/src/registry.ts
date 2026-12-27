@@ -17,12 +17,13 @@ import type { Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { z } from 'zod';
 import { requestBase } from './auth/base-url.ts';
-import { keepConnectionOpen } from './http/limits.ts';
+import { keepConnectionOpen, publicBodyLimit } from './http/limits.ts';
 import { clientIp } from './auth/client-ip.ts';
 import { browserHost } from './auth/host-guard.ts';
 import { requireScope } from './auth/scope.ts';
 import { type Actor, type CookieJar, type Ctx, type RequestInfo } from './context.ts';
 import { holdsGate } from './services/org/gates.ts';
+import { publish } from './services/platform/events.ts';
 import { canonicalInput, displayOutput } from './numbers.ts';
 import { numbersFor } from './services/org/project.ts';
 import type { Db } from './db/client.ts';
@@ -31,10 +32,10 @@ export interface Impl<C extends OpContract = OpContract> {
 	contract: C;
 	handler: (ctx: Ctx, input: z.output<C['input']>) => OpOutput<C> | Promise<OpOutput<C>>;
 	/**
-	 * The handler runs outside the write queue and enters it through `ctx.write`. For public
-	 * operations that hash passwords: a hash takes hundreds of milliseconds and must not hold
-	 * the queue, or anonymous requests would stall every other write. Also for admin operations
-	 * that wait on the network before they write.
+	 * The handler runs outside the write queue and enters it through `ctx.write`. For operations
+	 * that hash passwords: a hash takes hundreds of milliseconds and must not hold the queue, or
+	 * one person's requests would stall every other write. Also for admin operations that wait on
+	 * the network before they write.
 	 */
 	verifyFirst?: boolean;
 	/** The operation can wait on the network past the idle timeout, so its connection stays open. */
@@ -46,8 +47,8 @@ export function implement<C extends OpContract>(
 	handler: Impl<C>['handler'],
 	opts?: { verifyFirst?: boolean; longRunning?: boolean }
 ): Impl<C> {
-	if (opts?.verifyFirst && contract.access !== 'public' && contract.access !== 'admin') {
-		throw new Error(`${contract.name}: verifyFirst is for public and admin operations`);
+	if (opts?.verifyFirst && !['public', 'signed-in', 'admin'].includes(contract.access)) {
+		throw new Error(`${contract.name}: verifyFirst is not for operations behind a gate`);
 	}
 	return { contract, handler, verifyFirst: opts?.verifyFirst, longRunning: opts?.longRunning };
 }
@@ -81,7 +82,8 @@ function zodFields(err: z.ZodError): Record<string, string> {
 
 /**
  * Run one operation: validate input, check access, run the handler (in a
- * transaction for writes), validate output. Used by HTTP and MCP alike.
+ * transaction for writes, which checks access again), validate output. Used
+ * by HTTP and MCP alike.
  */
 /**
  * OPAL_OP_COVERAGE=<file>: append the name of every operation a test run calls (once per
@@ -95,19 +97,43 @@ function recordCall(name: string): void {
 	appendFileSync(coverageFile, `${name}\n`);
 }
 
+/**
+ * POST operations that never write to SQLite: skip the write transaction queue and never
+ * broadcast a data_changed cache invalidation.
+ */
+const READ_ONLY_POST_OPS = new Set(['presence.heartbeat', 'parts.numbersIn']);
+
+/**
+ * Operations whose writes only touch ephemeral presence or sign-in sessions and do not alter
+ * cached read views for other pages or users.
+ */
+const SILENT_WRITE_OPS = new Set([
+	'execution.join',
+	'execution.leave',
+	'auth.login',
+	'auth.logout',
+	'auth.passkey.loginBegin',
+	'auth.passkey.loginFinish'
+]);
+
 export async function runOp<C extends OpContract>(
 	impl: Impl<C>,
 	db: Db,
 	actor: Actor,
 	rawInput: unknown,
-	http?: { cookies: CookieJar; request: RequestInfo }
+	/** Reads the actor again from the same credential. A write asks once it holds the queue. */
+	actorNow: () => Actor | Promise<Actor>,
+	http?: { cookies: CookieJar; request: RequestInfo; accessChecked?: boolean }
 ): Promise<OpOutput<C>> {
 	const { contract } = impl;
 	recordCall(contract.name);
-	checkAccess(db, contract, actor);
+	if (!http?.accessChecked) checkAccess(db, contract, actor);
 	const codec = numbersFor(db);
 	try {
-		return displayOutput(await execute(impl, db, actor, canonicalInput(rawInput, codec), http), codec);
+		const out = await execute(impl, db, actor, canonicalInput(rawInput, codec), actorNow, http);
+		// A CSV file is one string, where a typed lot and a stored number look alike. Its writer
+		// shows the numbers row by row.
+		return contract.produces === 'text/csv' ? out : displayOutput(out, codec);
 	} catch (e) {
 		// An error message may name a record by its stored number.
 		if (e instanceof OpalError) {
@@ -125,6 +151,7 @@ async function execute<C extends OpContract>(
 	db: Db,
 	actor: Actor,
 	rawInput: unknown,
+	actorNow: () => Actor | Promise<Actor>,
 	http?: { cookies: CookieJar; request: RequestInfo }
 ): Promise<OpOutput<C>> {
 	const { contract } = impl;
@@ -137,8 +164,14 @@ async function execute<C extends OpContract>(
 		serialized(async () => {
 			db.run(sql`BEGIN IMMEDIATE`);
 			try {
+				// The write may have waited behind the one that ended this session or took this role away.
+				ctx.actor = await actorNow();
+				checkAccess(db, contract, ctx.actor);
 				const out = await fn();
 				db.run(sql`COMMIT`);
+				if (!SILENT_WRITE_OPS.has(contract.name)) {
+					publish({ type: 'data_changed', data: { domain: contract.name.split('.')[0]! } });
+				}
 				return out;
 			} catch (e) {
 				db.run(sql`ROLLBACK`);
@@ -151,7 +184,7 @@ async function execute<C extends OpContract>(
 		ctx.write = async (fn) => fn();
 	}
 	const exec = async () => contract.output.parse(await impl.handler(ctx, parsed.data as z.output<C['input']>)) as OpOutput<C>;
-	if (contract.method === 'GET' || impl.verifyFirst) return exec();
+	if (contract.method === 'GET' || impl.verifyFirst || READ_ONLY_POST_OPS.has(contract.name)) return exec();
 	return transaction(exec);
 }
 
@@ -176,7 +209,11 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 		const c = impl.contract;
 		if (seen.has(c.name)) throw new Error(`Duplicate operation ${c.name}`);
 		seen.add(c.name);
+		if (c.access === 'public') app.on(c.method, `/api${c.path}`, publicBodyLimit);
 		app.on(c.method, `/api${c.path}`, async (hc) => {
+			// Before the body is read: a caller who may not run this costs no parsing.
+			const actor = await resolveActor(hc);
+			checkAccess(db, c, actor);
 			let input: Record<string, unknown> = {};
 			if (c.method === 'GET' || c.method === 'DELETE') {
 				input = Object.fromEntries(new URL(hc.req.url).searchParams);
@@ -191,20 +228,17 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 				if (!isPlainInput(input)) throw new OpalError(400, 'invalid_json', 'Request body must be a JSON object');
 			}
 			Object.assign(input, hc.req.param());
-			const actor = await resolveActor(hc);
-			// Only once the body has arrived and the caller may run this: until then the idle timeout
-			// is what closes a request nobody finishes.
-			if (impl.longRunning) {
-				checkAccess(db, c, actor);
-				keepConnectionOpen(hc);
-			}
-			const out = await runOp(impl, db, actor, input as OpInput<typeof c>, {
+			// Only once the body has arrived: until then the idle timeout is what closes a request
+			// nobody finishes.
+			if (impl.longRunning) keepConnectionOpen(hc);
+			const out = await runOp(impl, db, actor, input as OpInput<typeof c>, () => resolveActor(hc), {
 				cookies: cookieJar(hc),
 				request: {
 					userAgent: hc.req.header('user-agent') ?? null,
 					ip: clientIp(hc),
 					host: browserHost(hc)
-				}
+				},
+				accessChecked: true
 			});
 			if (c.produces) {
 				const headers: Record<string, string> = { 'content-type': `${c.produces}; charset=utf-8` };

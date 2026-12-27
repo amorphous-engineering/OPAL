@@ -42,7 +42,9 @@ export async function pluginOptions(
 	path: string
 ): Promise<PluginOptions['items'] | null> {
 	try {
+		// Never followed: a redirect would take the person's session wherever the plugin says.
 		const res = await fetch(`/plugins/${encodeURIComponent(pluginId)}${path}`, {
+			redirect: 'error',
 			headers: { accept: 'application/json' }
 		});
 		if (!res.ok) return null;

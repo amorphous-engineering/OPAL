@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import { workInterval } from '../../src/db/schema/index.ts';
+import { signoff, stepExecution, workInterval } from '../../src/db/schema/index.ts';
 import { setup } from './helpers.ts';
 
 /** Move every open clock-in back by `seconds`, as if it started earlier. */
@@ -63,6 +63,68 @@ describe('time worked on an OP', () => {
 		expect(row.since).toBeNull();
 		expect(row.seconds).toBeGreaterThanOrEqual(7200);
 		expect(row.seconds).toBeLessThan(7210);
+	});
+
+	test('an inspection counts to the signature, and a forgotten clock-out still ends with the work', async () => {
+		const t = await setup();
+		const p = await t.proc('Inspect');
+		await t.step(p.id, 'Torque', { signoffs: [{ label: 'Tech', role: null }, { label: 'QA', role: null }] });
+		await t.step(p.id, 'After');
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		const a = await t.stepOf(e.id, '1');
+		const seconds = async (name: string) => (await t.doc(e.id)).labor.find((r: any) => r.name === name).seconds;
+		const clockIn = (as?: typeof t.benActor) => t.call('POST', `/executions/${e.id}/focus`, { stepId: a }, as);
+
+		// Cat clocks in with the work, half an hour before it is done, and never clocks out.
+		await clockIn(t.catActor);
+		backdate(t, 9000);
+		expect((await t.complete(e.id, '1')).json.step.status).toBe('awaiting_signoff');
+		t.db
+			.update(stepExecution)
+			.set({ completedAt: new Date(Date.now() - 7200_000).toISOString() })
+			.where(eq(stepExecution.id, a))
+			.run();
+		// Ben comes an hour after that to inspect, and signs an hour later.
+		await clockIn(t.benActor);
+		const ben = t.db.select().from(workInterval).where(eq(workInterval.userId, t.ben.id)).get()!;
+		t.db
+			.update(workInterval)
+			.set({ startedAt: new Date(Date.now() - 3600_000).toISOString() })
+			.where(eq(workInterval.id, ben.id))
+			.run();
+		expect((await t.sign(e.id, '1', 1, {}, t.benActor)).json.step.status).toBe('completed');
+
+		for (const clockedOut of [false, true]) {
+			if (clockedOut) for (const who of [t.benActor, t.catActor]) await t.call('DELETE', `/executions/${e.id}/focus`, undefined, who);
+			expect(await seconds('BEN')).toBeGreaterThanOrEqual(3600);
+			expect(await seconds('BEN')).toBeLessThan(3610);
+			expect(await seconds('CAT')).toBeGreaterThanOrEqual(1800);
+			expect(await seconds('CAT')).toBeLessThan(1810);
+		}
+	});
+
+	test('an inspector who forgets to clock out stops at their own signature, not at the last one', async () => {
+		const t = await setup();
+		const p = await t.proc('Inspect');
+		const slots = ['Tech', 'QA', 'Lead'].map((label) => ({ label, role: null }));
+		await t.step(p.id, 'Torque', { signoffs: slots });
+		await t.step(p.id, 'After');
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		const a = await t.stepOf(e.id, '1');
+		const hoursAgo = (n: number) => new Date(Date.now() - n * 3600_000).toISOString();
+		await t.complete(e.id, '1');
+		await t.call('POST', `/executions/${e.id}/focus`, { stepId: a }, t.benActor);
+		expect((await t.sign(e.id, '1', 1, {}, t.benActor)).status).toBe(200);
+		// Done 26 hours ago, inspected from 25 to 24 hours ago, and the lead signs now.
+		t.db.update(stepExecution).set({ completedAt: hoursAgo(26) }).where(eq(stepExecution.id, a)).run();
+		t.db.update(workInterval).set({ startedAt: hoursAgo(25) }).run();
+		t.db.update(signoff).set({ signedAt: hoursAgo(24) }).where(eq(signoff.slot, 1)).run();
+		expect((await t.sign(e.id, '1', 2, {}, t.catActor)).json.step.status).toBe('completed');
+		const [row] = (await t.doc(e.id)).labor;
+		expect(row.seconds).toBeGreaterThanOrEqual(3590);
+		expect(row.seconds).toBeLessThan(3610);
 	});
 
 	test('each person on an OP has a row, in the document and the state poll', async () => {

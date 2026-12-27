@@ -7,6 +7,7 @@
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlass';
 	import { goto } from '$app/navigation';
 	import { opal } from '#lib/api.js';
+	import { warmHref } from '#lib/preload.js';
 	import type { SearchHit } from '@opal/shared';
 	import { NAV, PROJECTS_NAV } from '#lib/nav.js';
 
@@ -58,13 +59,16 @@
 		{ href: '/notifications', label: 'Notifications' }
 	];
 
-	function loadRecent() {
+	function loadRecent(): SearchResult[] {
 		try {
 			const saved = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as Partial<SearchResult>[];
 			// Entries saved by older builds carry `url`, not `href`.
-			recent = saved.filter((r): r is SearchResult => typeof r.href === 'string');
+			const valid = saved.filter((r): r is SearchResult => typeof r.href === 'string');
+			recent = valid;
+			return valid;
 		} catch {
 			recent = [];
+			return [];
 		}
 	}
 
@@ -78,29 +82,36 @@
 	}
 
 	$effect(() => {
-		if (open) loadRecent();
+		if (open) {
+			const items = loadRecent();
+			if (items[0]) warmHref(items[0].href);
+		}
 	});
 
 	$effect(() => {
 		const q = query.trim();
 		clearTimeout(timer);
+		// Before the return: an emptied box also makes the reply in flight stale.
+		const mine = ++seq;
 		if (q.length < 2) {
 			results = [];
 			searching = false;
 			return;
 		}
-		const mine = ++seq;
 		searching = true;
 		timer = setTimeout(async () => {
 			try {
 				const r = await opal.platform.search.query({ q, limit: 5 });
-				if (mine === seq) results = r;
+				if (mine === seq) {
+					results = r;
+					if (r[0]) warmHref(r[0].href);
+				}
 			} catch {
 				if (mine === seq) results = [];
 			} finally {
 				if (mine === seq) searching = false;
 			}
-		}, 150);
+		}, 60);
 	});
 
 	function go(href: string, hit?: SearchResult) {
@@ -173,7 +184,11 @@
 		{#each grouped as g (g.type)}
 			<Command.Group heading={g.heading}>
 				{#each g.rows as r (r.entityType + r.id)}
-					<Command.Item value={`${r.entityType}-${r.id}`} onSelect={() => go(r.href, r)}>
+					<Command.Item
+						value={`${r.entityType}-${r.id}`}
+						onpointerenter={() => warmHref(r.href)}
+						onSelect={() => go(r.href, r)}
+					>
 						<!-- Grows to the row end: the vendored item's hidden check icon also takes ml-auto. -->
 						<span class="flex min-w-0 flex-1 items-baseline">
 							<span class="truncate">{r.label}</span>
@@ -191,7 +206,11 @@
 		{#if !needle && recent.length}
 			<Command.Group heading="RECENT">
 				{#each recent as r (r.href)}
-					<Command.Item value={`recent-${r.href}`} onSelect={() => go(r.href, r)}>
+					<Command.Item
+						value={`recent-${r.href}`}
+						onpointerenter={() => warmHref(r.href)}
+						onSelect={() => go(r.href, r)}
+					>
 						<!-- Grows to the row end: the vendored item's hidden check icon also takes ml-auto. -->
 						<span class="flex min-w-0 flex-1 items-baseline">
 							<span class="truncate">{r.label}</span>
@@ -218,7 +237,10 @@
 		{#if pageMatches.length}
 			<Command.Group heading="PAGES">
 				{#each pageMatches as p (p.href)}
-					<Command.Item value={`page-${p.href}`} onSelect={() => go(p.href)}>{p.label}</Command.Item
+					<Command.Item
+						value={`page-${p.href}`}
+						onpointerenter={() => warmHref(p.href)}
+						onSelect={() => go(p.href)}>{p.label}</Command.Item
 					>
 				{/each}
 			</Command.Group>

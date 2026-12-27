@@ -54,27 +54,31 @@
 		href: string;
 	}
 
+	/** Issues, executions and risks belong to a project, so their links keep the page's filter. */
+	const inProject = (href: string) =>
+		data.projectId ? `${href}${href.includes('?') ? '&' : '?'}project=${data.projectId}` : href;
+
 	const stats = $derived<Stat[]>([
 		{
 			label: 'Open issues',
 			value: o.issues.counts.open,
 			sub: `${o.issues.counts.critical} critical · ${o.issues.counts.high} high`,
 			tone: o.issues.counts.critical > 0 ? 'error' : 'default',
-			href: '/issues?status=open'
+			href: inProject('/issues?status=open')
 		},
 		{
 			label: 'Assigned to you',
 			value: o.issues.counts.mine,
 			sub: `${o.issues.counts.unassigned} unassigned`,
 			tone: 'default',
-			href: '/issues?status=open&assignee=me'
+			href: inProject('/issues?status=open&assignee=me')
 		},
 		{
 			label: 'Executions active',
 			value: o.executions.total,
 			sub: `${o.executions.flagged} blocked or overdue`,
 			tone: o.executions.flagged > 0 ? 'warn' : 'default',
-			href: '/executions?status=active'
+			href: inProject('/executions?status=active')
 		},
 		{
 			label: 'Low stock',
@@ -102,7 +106,7 @@
 			value: o.risks.total,
 			sub: 'open, score above 12',
 			tone: o.risks.total > 0 ? 'warn' : 'default',
-			href: '/risks?severity=high&active=1'
+			href: inProject('/risks?severity=high&active=1')
 		}
 	]);
 
@@ -272,7 +276,7 @@
 			<Section title="Issues" count={shown(o.issues)}>
 				{#snippet actions()}
 					<a
-						href="/issues?status=open"
+						href={inProject('/issues?status=open')}
 						class="font-mono text-xs text-info uppercase hover:underline">All open</a
 					>
 				{/snippet}
@@ -310,7 +314,9 @@
 		{#if o.executions.items.length}
 			<Section title="Executions" count={shown(o.executions)}>
 				{#snippet actions()}
-					<a href="/executions" class="font-mono text-xs text-info uppercase hover:underline">All</a
+					<a
+						href={inProject('/executions')}
+						class="font-mono text-xs text-info uppercase hover:underline">All</a
 					>
 				{/snippet}
 				<DataTable
@@ -456,7 +462,7 @@
 			<Section title="High risks" count={shown(o.risks)}>
 				{#snippet actions()}
 					<a
-						href="/risks?severity=high&active=1"
+						href={inProject('/risks?severity=high&active=1')}
 						class="font-mono text-xs text-info uppercase hover:underline">All</a
 					>
 				{/snippet}

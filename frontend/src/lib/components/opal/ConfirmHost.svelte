@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { beforeNavigate, onNavigate } from '$app/navigation';
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
@@ -14,6 +15,12 @@
 	$effect(() => {
 		if (confirmState.open) typed = '';
 	});
+
+	// The question belongs to the page that asked it, so leaving that page answers no. The second
+	// hook covers a question asked while the next page was still loading.
+	const dismiss = () => confirmState.settle(false);
+	beforeNavigate(dismiss);
+	onNavigate(dismiss);
 </script>
 
 <AlertDialog.Root
