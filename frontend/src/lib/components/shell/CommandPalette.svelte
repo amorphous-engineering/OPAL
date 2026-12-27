@@ -59,13 +59,16 @@
 		{ href: '/notifications', label: 'Notifications' }
 	];
 
-	function loadRecent() {
+	function loadRecent(): SearchResult[] {
 		try {
 			const saved = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as Partial<SearchResult>[];
 			// Entries saved by older builds carry `url`, not `href`.
-			recent = saved.filter((r): r is SearchResult => typeof r.href === 'string');
+			const valid = saved.filter((r): r is SearchResult => typeof r.href === 'string');
+			recent = valid;
+			return valid;
 		} catch {
 			recent = [];
+			return [];
 		}
 	}
 
@@ -80,8 +83,8 @@
 
 	$effect(() => {
 		if (open) {
-			loadRecent();
-			if (recent[0]) warmHref(recent[0].href);
+			const items = loadRecent();
+			if (items[0]) warmHref(items[0].href);
 		}
 	});
 
