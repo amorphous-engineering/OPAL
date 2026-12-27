@@ -368,6 +368,80 @@ describe('presence', () => {
 		expect(s.execution.progress).toEqual({ done: 1, total: 3 });
 		expect(s.steps.find((x: any) => x.number === '1.1').status).toBe('completed');
 	});
+
+	// An open page loads the document again only when the answer to the poll changes.
+	describe('the state poll changes when', () => {
+		const poll = async (t: Awaited<ReturnType<typeof setup>>, id: number) => {
+			const { generatedAt: _, ...s } = await t.ok('GET', `/executions/${id}/state`);
+			return s;
+		};
+		/** The poll before and after `act`, a clock tick apart. */
+		const around = async (t: Awaited<ReturnType<typeof setup>>, id: number, act: () => Promise<unknown>) => {
+			const before = await poll(t, id);
+			expect(await poll(t, id)).toEqual(before);
+			await Bun.sleep(5);
+			await act();
+			return { before, after: await poll(t, id) };
+		};
+		const threeSlots = async (t: Awaited<ReturnType<typeof setup>>) => {
+			const p = await t.proc('Three slots');
+			await t.step(p.id, 'Torque', { signoffs: [{ role: null }, { role: null }, { role: null }] });
+			await t.ok('POST', `/procedures/${p.id}/publish`, {});
+			const e = await t.cut(p.id);
+			await t.complete(e.id, '1');
+			return e.id as number;
+		};
+
+		test('a middle sign-off slot is signed', async () => {
+			const t = await setup();
+			const id = await threeSlots(t);
+			const { before, after } = await around(t, id, () => t.sign(id, '1', 1, {}, t.benActor));
+			expect([before.steps[0].signed, after.steps[0].signed]).toEqual([1, 2]);
+			expect(after.steps[0].status).toBe('awaiting_signoff');
+		});
+
+		test('a middle sign-off slot is waived', async () => {
+			const t = await setup();
+			const id = await threeSlots(t);
+			const step = await t.stepOf(id, '1');
+			const { before, after } = await around(t, id, () =>
+				t.ok('POST', `/executions/${id}/steps/${step}/signoffs/1/waive`, { reason: 'Nobody else on shift' })
+			);
+			expect([before.steps[0].signed, after.steps[0].signed]).toEqual([1, 2]);
+		});
+
+		test('a draft redline is edited or released', async () => {
+			const t = await setup();
+			const e = await t.cut(await t.published(['A', 'B']));
+			const nc = (await t.nc(e.id, '1')).json;
+			await t.disposition(nc.id);
+			const body = { title: 'Rework', steps: [{ title: 'Deburr' }] };
+			const r = await t.ok('POST', `/executions/${e.id}/redlines`, { issueId: nc.id, ...body });
+			const op = (s: any) => s.steps.find((x: any) => x.id === r.id).redline;
+			const edit = await around(t, e.id, () => t.ok('PUT', `/executions/${e.id}/redlines/${r.id}`, { ...body, title: 'Rework edge' }));
+			expect(op(edit.after)).not.toBe(op(edit.before));
+			const release = await around(t, e.id, () => t.ok('POST', `/executions/${e.id}/redlines/${r.id}/release`, {}));
+			expect(op(release.after)).not.toBe(op(release.before));
+		});
+
+		test('the header changes', async () => {
+			const t = await setup();
+			const e = await t.cut(await t.published(['A']));
+			const { before, after } = await around(t, e.id, () => t.ok('PATCH', `/executions/${e.id}`, { priority: 'urgent' }));
+			expect(after.execution.updatedAt > before.execution.updatedAt).toBe(true);
+		});
+
+		test('kit parts are consumed at no step', async () => {
+			const t = await setup();
+			const bolt = await t.bulk('Bolt');
+			const e = await t.cut(await t.published(['A']));
+			const s = await t.stock(bolt.id, '5');
+			const { before, after } = await around(t, e.id, () =>
+				t.ok('POST', `/executions/${e.id}/consume`, { items: [{ stockId: s.id, quantity: '2' }] })
+			);
+			expect(after.stockMoves).toBe(before.stockMoves + 1);
+		});
+	});
 });
 
 describe('the document', () => {

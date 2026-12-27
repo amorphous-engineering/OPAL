@@ -388,6 +388,7 @@ export class ExecutionStore implements DocController {
 	private signature(s: ExecutionState) {
 		return JSON.stringify([
 			s.instance.status,
+			s.instance.updated_at,
 			s.steps.map((x) => [
 				x.order,
 				x.status,
@@ -395,8 +396,11 @@ export class ExecutionStore implements DocController {
 				x.attachments,
 				x.consumed,
 				x.units,
-				x.notes
+				x.notes,
+				x.signed,
+				x.redline
 			]),
+			s.stock_moves,
 			s.holds.map((h) => `${h.issue_number}:${h.disposition_state}`),
 			s.issue_count
 		]);

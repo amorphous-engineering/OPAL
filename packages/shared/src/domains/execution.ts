@@ -682,7 +682,9 @@ export const zExecutionState = z.object({
 	execution: z.object({
 		id: z.number().int(),
 		status: z.enum(EXECUTION_STATUSES),
-		progress: z.object({ done: z.number().int(), total: z.number().int() })
+		progress: z.object({ done: z.number().int(), total: z.number().int() }),
+		/** Changes with the header: priority, project, dates. */
+		updatedAt: zTimestamp
 	}),
 	steps: z.array(
 		z.object({
@@ -696,9 +698,15 @@ export const zExecutionState = z.object({
 			consumed: z.number().int(),
 			notes: z.number().int(),
 			/** Changes whenever a unit is named or taken back, or a component removed, at this step. */
-			units: z.string()
+			units: z.string(),
+			/** Sign-off slots signed or waived. */
+			signed: z.number().int(),
+			/** Changes whenever the redline this row belongs to is edited or released. Null on a published step. */
+			redline: z.string().nullable()
 		})
 	),
+	/** Stock moves of the work order: parts consumed at a step or from the kit, and outputs booked. */
+	stockMoves: z.number().int(),
 	roster: z.array(zExecRosterEntry),
 	holds: z.array(zDocHoldSummary),
 	/** Issues on this work order. An advisory one holds nothing but still changes the page. */

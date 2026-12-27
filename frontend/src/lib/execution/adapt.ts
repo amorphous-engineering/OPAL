@@ -355,7 +355,12 @@ export function adaptDocument(d: ApiDocument): ExecutionDocument {
 
 export function adaptState(s: ApiState): ExecutionState {
 	return {
-		instance: { id: s.execution.id, status: s.execution.status, progress: s.execution.progress },
+		instance: {
+			id: s.execution.id,
+			status: s.execution.status,
+			progress: s.execution.progress,
+			updated_at: s.execution.updatedAt
+		},
 		steps: s.steps.map((x) => ({
 			order: x.id,
 			status: x.status,
@@ -369,8 +374,11 @@ export function adaptState(s: ApiState): ExecutionState {
 			attachments: x.attachments,
 			consumed: x.consumed,
 			units: x.units,
-			notes: x.notes
+			notes: x.notes,
+			signed: x.signed,
+			redline: x.redline
 		})),
+		stock_moves: s.stockMoves,
 		roster: s.roster.map(rosterEntry),
 		holds: s.holds.map(holdSummary),
 		issue_count: s.issueCount,

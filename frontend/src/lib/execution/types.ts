@@ -194,6 +194,7 @@ export interface ExecutionState {
 		id: number;
 		status: InstanceStatus;
 		progress: { done: number; total: number };
+		updated_at: string;
 	};
 	steps: {
 		order: number;
@@ -204,7 +205,10 @@ export interface ExecutionState {
 		consumed: number;
 		units: string;
 		notes: number;
+		signed: number;
+		redline: string | null;
 	}[];
+	stock_moves: number;
 	roster: RosterEntry[];
 	holds: HoldEntry[];
 	issue_count: number;

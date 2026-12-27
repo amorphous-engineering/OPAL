@@ -20,7 +20,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { actorUserId, type Ctx } from '../../context.ts';
 import { laborRows } from './labor.ts';
 import type { Db } from '../../db/client.ts';
-import { attachment, blob, issue, part, project, stepNote, user } from '../../db/schema/index.ts';
+import { attachment, blob, issue, part, project, stepNote, stockMove, user } from '../../db/schema/index.ts';
 import { dispState, isBlocking, ticketState } from '../issues/state.ts';
 import { holdsGate } from '../org/gates.ts';
 import { roleNamesOf, holdsSlotRole } from '../org/roles.ts';
@@ -515,7 +515,10 @@ export function buildDocument(ctx: Ctx, executionId: number): ExecutionDocument 
 	};
 }
 
-/** The light poll. Also the presence heartbeat of the caller. */
+/**
+ * The light poll. Also the presence heartbeat of the caller. An open page loads the document again
+ * only when something here changes, so each fact the page shows needs a mark in this answer.
+ */
 export function buildState(ctx: Ctx, executionId: number): ExecutionState {
 	const db = ctx.db;
 	touch(db, executionId, actorUserId(ctx.actor));
@@ -524,6 +527,8 @@ export function buildState(ctx: Ctx, executionId: number): ExecutionState {
 	const claims = claimsFor(db, m);
 	const people = personRefs(db, claims.map((c) => c.userId));
 	const stepIds = m.rows.map((r) => r.id);
+	const recs = signoffRecords(db, stepIds);
+	const waivers = waiverRecords(db, stepIds);
 	const noteCount = new Map<number, number>();
 	for (const n of stepIds.length ? db.select({ s: stepNote.stepExecutionId }).from(stepNote).where(inArray(stepNote.stepExecutionId, stepIds)).all() : []) {
 		noteCount.set(n.s, (noteCount.get(n.s) ?? 0) + 1);
@@ -536,7 +541,7 @@ export function buildState(ctx: Ctx, executionId: number): ExecutionState {
 	const unitMark = (stepId: number) =>
 		[...m.units.filter((u) => u.stepExecutionId === stepId).map((u) => `u${u.id}`), ...removalIds.filter(([s]) => s === stepId).map(([, id]) => `r${id}`)].join(',');
 	return {
-		execution: { id: m.exec.id, status: m.exec.status, progress: progress(m) },
+		execution: { id: m.exec.id, status: m.exec.status, progress: progress(m), updatedAt: m.exec.updatedAt },
 		steps: m.rows.map((r) => ({
 			id: r.id,
 			number: r.number,
@@ -549,8 +554,11 @@ export function buildState(ctx: Ctx, executionId: number): ExecutionState {
 			attachments: attCount.get(r.id) ?? 0,
 			consumed: consCount.get(r.id) ?? 0,
 			notes: noteCount.get(r.id) ?? 0,
-			units: unitMark(r.id)
+			units: unitMark(r.id),
+			signed: (recs.get(r.id)?.length ?? 0) + (waivers.get(r.id)?.length ?? 0),
+			redline: r.adhoc && Bun.hash(JSON.stringify(r.adhoc)).toString(36)
 		})),
+		stockMoves: db.select({ n: sql<number>`count(*)` }).from(stockMove).where(eq(stockMove.executionId, executionId)).get()!.n,
 		roster: roster(db, m),
 		holds: summarizeHolds(m, st),
 		issueCount: db.select({ n: sql<number>`count(*)` }).from(issue).where(eq(issue.executionId, executionId)).get()!.n,
