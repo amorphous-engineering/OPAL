@@ -58,7 +58,8 @@ No other record can own a file. A new record type gets files by declaring its ru
 - Raising needs only a title. Everything else can be filled in later, and an issue raised from a step carries its run, step and person.
 - A non-conformance takes a disposition whether or not it holds work, and so does any issue that holds work. Signing it starts the work, and the issue cannot close without it. A non-conformance that holds nothing holds nothing after its disposition either.
 - The type decides the flow, so it can change only until work starts or a disposition is signed.
-- A signed disposition freezes the observation and the disposition. A signed or done issue cannot be voided.
+- The observation is pencil while Pending. Once the work starts it is frozen, and a signed disposition freezes the disposition too. A signed or done issue cannot be voided.
+- In review nothing is edited, because the page waits on a signature. RETURN comes first. The server takes one exception: a corrective action that is still blank, because the sign-off waits for it.
 - A part link can be added while Pending or In work, because investigation is when another affected part turns up. It comes off only while Pending. In review, Done and Void take no new link.
 - A risk link also obeys the risk, from either page: a realized or closed risk takes no new line, and an accepted, realized or closed risk loses none. The risk links of an issue in review, done or void stay as they are, from either page: it takes no new one, it loses none, and a risk with such a link is closed, not deleted.
 - The containment of an issue in review or done does not change. RETURN or REOPEN comes first.

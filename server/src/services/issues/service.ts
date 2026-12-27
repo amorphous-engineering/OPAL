@@ -486,17 +486,32 @@ export function create(ctx: Ctx, input: z.output<typeof zIssueCreate>): Issue {
 
 // ---- update ----
 
-const TEXT_FIELDS = [
+const OBSERVED_TEXT = [
 	'description',
 	'shouldBe',
 	'actual',
 	'stepsToReproduce',
 	'expectedBehavior',
 	'actualBehavior',
-	'expectedBenefit',
-	'rootCause',
-	'correctiveAction'
+	'expectedBenefit'
 ] as const;
+const TEXT_FIELDS = [...OBSERVED_TEXT, 'rootCause', 'correctiveAction'] as const;
+/** What was seen, and where it belongs. The work and the signature both stand on it. */
+const OBSERVATION: readonly string[] = ['title', 'projectId', ...OBSERVED_TEXT];
+
+/** Which edits each state still takes. RECORDS.md lists them. */
+function assertPencil(r: IssueRow, patch: Partial<IssueRow>): void {
+	const changed = (Object.keys(patch) as (keyof IssueRow)[]).filter((k) => patch[k] !== r[k]);
+	const state = ticketState(r);
+	if (state === 'in_work' && changed.some((k) => OBSERVATION.includes(k)))
+		throw refuse(`${r.issueNumber} is under way; its observation can no longer change`);
+	if (state === 'in_review') {
+		// A blank corrective action is what the sign-off waits for, so it can still be filled in.
+		const blank = !(r.correctiveAction ?? '').trim();
+		if (changed.some((k) => k !== 'correctiveAction' || !blank))
+			throw refuse(`${r.issueNumber} is in review; return it to work before editing`);
+	}
+}
 
 /**
  * Closing rules. An issue that takes a disposition (it holds work, or it is a non-conformance)
@@ -605,6 +620,8 @@ export function updateIssue(ctx: Ctx, input: z.output<typeof zIssueUpdate>): Iss
 		}
 		patch.executionId = input.executionId;
 	}
+
+	assertPencil(before, patch);
 
 	let closing = false;
 	if (input.status === 'closed' && before.status !== 'closed') {

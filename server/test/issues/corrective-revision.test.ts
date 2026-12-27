@@ -34,6 +34,18 @@ describe('a procedure revision as corrective action', () => {
 		expect((await t.call('POST', `/issues/${nc.id}/signoff`, {})).status).toBe(200);
 	});
 
+	test('stays linked while the issue is in review', async () => {
+		const t = await setup();
+		const p = await t.published(['A']);
+		const nc = await inWork(t);
+		await t.ok('PATCH', `/issues/${nc.id}`, { correctiveProcedureId: p });
+		await t.ok('POST', `/issues/${nc.id}/review`, {});
+		expect((await t.call('PATCH', `/issues/${nc.id}`, { correctiveProcedureId: null })).status).toBe(409);
+		expect((await t.call('POST', `/issues/${nc.id}/signoff`, {})).status).toBe(409);
+		await t.ok('POST', `/issues/${nc.id}/review/return`, { comment: 'wrong procedure' });
+		await t.ok('PATCH', `/issues/${nc.id}`, { correctiveProcedureId: null });
+	});
+
 	test('an unknown procedure is refused', async () => {
 		const t = await setup();
 		const nc = await inWork(t);
