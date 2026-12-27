@@ -135,7 +135,7 @@
 		};
 	});
 
-	const tickerClass = 'inline-flex h-[18px] items-center px-1.5 font-semibold tracking-wide';
+	const tickerClass = 'inline-flex h-[1.125rem] items-center px-1.5 font-semibold tracking-wide';
 </script>
 
 <footer
