@@ -9,6 +9,22 @@ async function withNc(t: Awaited<ReturnType<typeof setup>>, titles = ['A', 'B', 
 const redline = (t: Awaited<ReturnType<typeof setup>>, e: { id: number }, issueId: number, steps = [{ title: 'Rework' }]) =>
 	t.call('POST', `/executions/${e.id}/redlines`, { issueId, title: 'Repair', steps });
 
+/** OP 1 with sub-steps 1.1 and 1.2, then OP 2 with 2.1, which waits on OP 1. */
+async function twoOps(t: Awaited<ReturnType<typeof setup>>, op1: Record<string, unknown> = {}) {
+	const p = await t.proc('Two OPs');
+	const a = await t.step(p.id, 'One');
+	const b = await t.step(p.id, 'Two');
+	await t.step(p.id, 'a', { parentId: a.id });
+	await t.step(p.id, 'b', { parentId: a.id });
+	await t.step(p.id, 'c', { parentId: b.id });
+	if (Object.keys(op1).length) await t.ok('PATCH', `/procedures/${p.id}/steps/${a.id}`, op1);
+	await t.ok('PUT', `/procedures/${p.id}/steps/${b.id}/dependencies`, { dependsOn: [a.id] });
+	await t.ok('POST', `/procedures/${p.id}/publish`, {});
+	return t.cut(p.id);
+}
+const statusOf = async (t: Awaited<ReturnType<typeof setup>>, id: number, number: string) =>
+	(await t.get(id)).steps.find((s: any) => s.number === number).status;
+
 describe('redlines', () => {
 	test('a redline gets an R-number of its host OP and numbered steps', async () => {
 		const t = await setup();
@@ -66,6 +82,47 @@ describe('redlines', () => {
 		expect((await t.complete(e.id, '2')).status).toBe(200);
 		expect((await t.get(e.id)).status).toBe('completed');
 		expect(r.json.number).toBe('2R1');
+	});
+
+	test('an OP whose steps are all done still waits for its redline, and completes with it', async () => {
+		const t = await setup();
+		const e = await twoOps(t);
+		await t.complete(e.id, '1.1');
+		const nc = (await t.nc(e.id, '1.1', { containment: 'op' })).json;
+		await t.complete(e.id, '1.2');
+		await redline(t, e, nc.id);
+		await t.disposition(nc.id);
+		expect(await statusOf(t, e.id, '1')).toBe('pending');
+		const early = await t.complete(e.id, '2.1');
+		expect(early.status).toBe(409);
+		expect(early.json.message).toContain('Waiting on OP 1');
+		await t.complete(e.id, '1R1.1');
+		expect(await statusOf(t, e.id, '1')).toBe('completed');
+		expect((await t.complete(e.id, '2.1')).json.executionCompleted).toBe(true);
+	});
+
+	test('no signature of an OP that awaits sign-off is taken while its redline is open', async () => {
+		const t = await setup();
+		const e = await twoOps(t, { signoffs: [{ role: null }, { role: null }] });
+		await t.complete(e.id, '1.1');
+		await t.complete(e.id, '1.2');
+		const nc = (await t.nc(e.id, '1.2', { containment: 'op' })).json;
+		await redline(t, e, nc.id);
+		await t.disposition(nc.id);
+		const first = await t.sign(e.id, '1', 0);
+		expect(first.status).toBe(409);
+		expect(first.json.message).toContain('Waiting on redline op 1R1');
+		await t.complete(e.id, '1R1.1');
+		expect((await t.sign(e.id, '1', 0)).status).toBe(200);
+		// A redline raised between the two signatures stops the second one.
+		const again = (await t.nc(e.id, '1.2', { containment: 'op' })).json;
+		await redline(t, e, again.id);
+		await t.disposition(again.id);
+		const second = await t.sign(e.id, '1', 1, {}, t.benActor);
+		expect(second.status).toBe(409);
+		expect(second.json.message).toContain('Waiting on redline op 1R2');
+		await t.complete(e.id, '1R2.1');
+		expect((await t.sign(e.id, '1', 1, {}, t.benActor)).json.stepCompleted).toBe(true);
 	});
 
 	test('an open redline blocks skipping its host even after the disposition', async () => {

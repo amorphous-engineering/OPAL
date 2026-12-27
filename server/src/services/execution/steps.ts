@@ -10,7 +10,7 @@ import { insert, update } from '../../write.ts';
 import { gateRefusal, holdsGate } from '../org/gates.ts';
 import { holdsSlotRole, roleNamesOf } from '../org/roles.ts';
 import { attachmentsFor, detach, publish } from '../platform/index.ts';
-import { type Blocker, completeBlockers, describeBlockers, skipBlockers, slotGate, unitBlockers, waiveGate } from './gates.ts';
+import { type Blocker, completeBlockers, describeBlockers, redlineBlockers, skipBlockers, slotGate, unitBlockers, waiveGate } from './gates.ts';
 import { holdState, rowHeld } from './holds.ts';
 import { type Model, type Row, getRow, isActive, isRoutine, isTerminal, loadModel } from './model.ts';
 import { personRefs, signedSlots, stepState, waivedSlots } from './present.ts';
@@ -73,18 +73,20 @@ export function markInWork(ctx: Ctx, m: Model): boolean {
 }
 
 /**
- * Auto-complete OPs whose sub-steps are done (unless a hold stands in their scope), then close
+ * Auto-complete OPs whose sub-steps are done (unless a hold or a redline still gates them), then close
  * the execution when nothing is left and nothing holds it. Returns whether it completed.
  * Contingency work is optional until touched.
  */
 export function checkCompletion(ctx: Ctx, executionId: number): boolean {
 	let m = loadModel(ctx.db, executionId);
 	if (!isActive(m.exec)) return false;
-	let st = holdState(ctx.db, m);
-	for (const op of m.rows.filter((r) => r.level === 0 && r.hasChildren && r.se.status === 'pending')) {
+	const st = holdState(ctx.db, m);
+	for (const { id } of m.rows.filter((r) => r.level === 0 && r.hasChildren && r.se.status === 'pending')) {
+		const op = getRow(m, id);
 		const kids = m.children.get(op.id) ?? [];
 		if (!kids.every((k) => isTerminal(k.se.status))) continue;
 		if (rowHeld(st, op) || kids.some((k) => rowHeld(st, k))) continue;
+		if (redlineBlockers(m, op).length) continue;
 		// An OP that names units waits for its required ones, then completes when they are named.
 		if (unitBlockers(m, op).length) continue;
 		const last = kids
@@ -95,9 +97,9 @@ export function checkCompletion(ctx: Ctx, executionId: number): boolean {
 			completedAt: now(),
 			completedById: last?.se.completedById ?? null
 		});
+		// A redline OP comes before the OP it gates, which may complete in this same pass.
+		m = loadModel(ctx.db, executionId);
 	}
-	m = loadModel(ctx.db, executionId);
-	st = holdState(ctx.db, m);
 	for (const r of m.rows) {
 		if (!r.isContingency && !isTerminal(r.se.status)) return false;
 		// A touched contingency step blocks completion; an untouched one does not.
