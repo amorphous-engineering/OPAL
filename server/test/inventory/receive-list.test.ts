@@ -237,6 +237,25 @@ describe('stock lists', () => {
 		]);
 	});
 
+	test('low stock by part lists the parts the overview counts, never-received ones included', async () => {
+		const s = await setup();
+		const never = makePart(s.db, { name: 'Never received', reorderPoint: 100000 });
+		const low = makePart(s.db, { name: 'Low', reorderPoint: 100000 });
+		makePart(s.db, { name: 'No reorder point' });
+		await receive(s, low.id, '5');
+		const names = async (query: string) =>
+			(await s.call('GET', `/inventory/by-part${query}`)).body.items.map((i: { name: string }) => i.name).sort();
+		const r = (await s.call('GET', '/inventory/by-part?lowStock=true&sort=quantity')).body;
+		expect(r.total).toBe((await s.call('GET', '/overview')).body.lowStock.total);
+		expect(r.items).toHaveLength(2);
+		expect(r.items[0]).toMatchObject({ partId: never.id, balance: '0', recordCount: 0, locations: [], isLowStock: true, reorderPoint: '10' });
+		expect(await names(`?lowStock=true&partId=${never.id}`)).toEqual(['Never received']);
+		expect(await names('?lowStock=true&q=never')).toEqual(['Never received']);
+		// A location holds none of it, and without the filter the view is of stock.
+		expect(await names('?lowStock=true&location=A1')).toEqual(['Low']);
+		expect(await names('')).toEqual(['Low']);
+	});
+
 	test('by part sums records and flags low stock on the whole on-hand', async () => {
 		const s = await setup();
 		const p = makePart(s.db, { name: 'Resistor', reorderPoint: 100000 });

@@ -14,7 +14,7 @@ import {
 	now,
 	QTY_SCALE
 } from '@opal/shared';
-import { type SQL, and, asc, desc, eq, gt, inArray, like, lte, or, sql } from 'drizzle-orm';
+import { type SQL, and, asc, desc, eq, gt, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
 import type { Ctx } from '../../context.ts';
 import { auditLog, part, stockMove, stockRecord, user } from '../../db/schema/index.ts';
 import { insert, update } from '../../write.ts';
@@ -179,7 +179,7 @@ function calibrationOverdueIds(ctx: DbCtx, at: string): number[] {
 function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 	const nowIso = now();
 	const conds: (SQL | undefined)[] = [
-		f.partId ? eq(stockRecord.partId, f.partId) : undefined,
+		f.partId ? eq(part.id, f.partId) : undefined,
 		f.location ? eq(stockRecord.location, f.location) : undefined,
 		f.lotNumber ? eq(stockRecord.lotNumber, f.lotNumber) : undefined,
 		f.sourceType ? eq(stockRecord.sourceType, f.sourceType) : undefined
@@ -203,7 +203,7 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 	if (f.hasStock === false) conds.push(sql`${balanceSql} <= 0`);
 	if (f.lowStock) {
 		const ids = lowStockPartIds(ctx);
-		conds.push(ids.length ? inArray(stockRecord.partId, ids) : never);
+		conds.push(ids.length ? inArray(part.id, ids) : never);
 	}
 	if (f.expired) {
 		conds.push(sql`${stockRecord.expirationDate} IS NOT NULL`, sql`${stockRecord.expirationDate} < ${today()}`);
@@ -288,7 +288,8 @@ export function stockByPart(
 		order: 'asc' | 'desc';
 	}
 ) {
-	const where = stockWhere(ctx, input);
+	// Low stock is a fact about a part: one that was never received has no record and is the lowest.
+	const where = and(stockWhere(ctx, input), input.lowStock ? undefined : isNotNull(stockRecord.id));
 	const qtySum = sql<number>`COALESCE(SUM(${balanceSql}), 0)`;
 	const count = sql<number>`COUNT(${stockRecord.id})`;
 	const sortCol = { part: part.internalPn, name: part.name, quantity: qtySum, recordCount: count }[
@@ -299,14 +300,14 @@ export function stockByPart(
 	const total =
 		ctx.db
 			.select({ n: sql<number>`COUNT(DISTINCT ${part.id})` })
-			.from(stockRecord)
-			.innerJoin(part, eq(part.id, stockRecord.partId))
+			.from(part)
+			.leftJoin(stockRecord, eq(stockRecord.partId, part.id))
 			.where(where)
 			.get()?.n ?? 0;
 	const rows = ctx.db
 		.select({ p: part, qty: qtySum, n: count })
-		.from(stockRecord)
-		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.from(part)
+		.leftJoin(stockRecord, eq(stockRecord.partId, part.id))
 		.where(where)
 		.groupBy(part.id)
 		.orderBy(dir(sortCol), asc(part.id))
