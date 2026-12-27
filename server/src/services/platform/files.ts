@@ -184,6 +184,8 @@ export function mountFiles(app: Hono, db: Db, { resolveActor = actorResolver(db)
 				while (!stream.aborted && !stream.closed) {
 					await stream.sleep(HEARTBEAT_MS);
 					if (stream.aborted) break;
+					// The session or token may have ended since the last beat, and the stream ends with it.
+					if ((await resolveActor(c)).kind === 'anonymous') break;
 					await stream.writeSSE({ data: JSON.stringify({ type: 'heartbeat', data: { status: 'alive' }, timestamp: new Date().toISOString() }) });
 				}
 			} finally {

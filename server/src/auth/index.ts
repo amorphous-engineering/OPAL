@@ -70,8 +70,9 @@ function fromCookie(db: Db, c: Context, raw: string | undefined): Actor {
 	if (!row || row.s.revokedAt || expired(row.s.expiresAt) || !row.u.isActive) {
 		return { kind: 'anonymous' };
 	}
-	// Same bookkeeping rule as tokens. The slide also renews the cookie.
-	if (stale(row.s.lastSeenAt)) {
+	// Same bookkeeping rule as tokens. The slide also renews the cookie, so an event stream that asks
+	// again after its response has started does neither: a tab left open is not a person at work.
+	if (stale(row.s.lastSeenAt) && !c.finalized) {
 		// Queued behind any running write so it never joins that write's transaction.
 		void serialized(async () =>
 			db.update(session)
