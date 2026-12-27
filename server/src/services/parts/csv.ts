@@ -104,9 +104,14 @@ export function preview(ctx: Ctx, csv: string): Preview {
 	const table = parseCsv(csv);
 	const header = table.shift();
 	if (!header) throw new OpalError(400, 'invalid_csv', 'CSV file has no headers');
-	const columns = header.map(normalizeHeader);
-	const headersFound = columns.filter((c): c is string => c !== null);
-	if (!headersFound.includes('name')) throw new OpalError(400, 'invalid_csv', "CSV must have a 'Name' column");
+	// Field to column, the last one for a repeated header. Each row then costs by the fields it has,
+	// not by the width of the header.
+	const columns = new Map<string, number>();
+	header.forEach((h, n) => {
+		const key = normalizeHeader(h);
+		if (key) columns.set(key, n);
+	});
+	if (!columns.has('name')) throw new OpalError(400, 'invalid_csv', "CSV must have a 'Name' column");
 
 	const have = existing(ctx);
 	const config = getProjectConfig(ctx.db);
@@ -115,9 +120,7 @@ export function preview(ctx: Ctx, csv: string): Preview {
 
 	const rows = table.slice(0, MAX_IMPORT_ROWS).map((cells, i): Preview['rows'][number] => {
 		const d: Record<string, string> = {};
-		columns.forEach((key, n) => {
-			if (key) d[key] = (cells[n] ?? '').trim();
-		});
+		for (const [key, n] of columns) d[key] = (cells[n] ?? '').trim();
 		const errors: string[] = [];
 		const warnings: string[] = [];
 		const out: Preview['rows'][number] = {
@@ -171,7 +174,7 @@ export function preview(ctx: Ctx, csv: string): Preview {
 		errorRows: rows.filter((r) => !r.valid).length,
 		warningRows: rows.filter((r) => r.warnings.length).length,
 		rows,
-		headersFound
+		headersFound: [...columns.keys()]
 	};
 }
 

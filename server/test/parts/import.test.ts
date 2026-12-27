@@ -48,6 +48,18 @@ describe('parts csv import', () => {
 		});
 	});
 
+	test('preview reads each field from one column, the last one, however wide the header is', async () => {
+		const { api } = await setup();
+		const two = await api('POST', '/parts/import/preview', { csv: CSV(['Name,UOM,Unit', 'Bolt,ea,m']) });
+		expect(two.json.headersFound).toEqual(['name', 'unitOfMeasure']);
+		expect(two.json.rows[0].unitOfMeasure).toBe('m');
+		const wide = CSV([`name${',uom'.repeat(40_000)}`, ...Array.from({ length: 5000 }, () => 'Bolt')]);
+		const started = performance.now();
+		const res = await api('POST', '/parts/import/preview', { csv: wide });
+		expect(res.json).toMatchObject({ totalRows: 5000, headersFound: ['name', 'unitOfMeasure'] });
+		expect(performance.now() - started).toBeLessThan(2000);
+	});
+
 	test('preview flags a negative reorder point, a bad tier and a bad enum, and counts rows', async () => {
 		const { api } = await setup();
 		const res = await api('POST', '/parts/import/preview', {
