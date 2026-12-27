@@ -601,6 +601,18 @@ describe('containment', () => {
 		expect(r.status).toBe(200);
 	});
 
+	test('a signed issue stays in work when its containment goes to advisory', async () => {
+		const { raise, call, sign } = await setup();
+		const i = await raise({ issueType: 'anomaly', containment: 'wo' });
+		await sign(i.id);
+		const r = await call('POST', `/issues/${i.id}/containment`, { containment: 'advisory' });
+		expect(r.body).toMatchObject({ containment: 'advisory', dispositioned: true, ticketState: 'in_work' });
+		const ids = async (state: string) => (await call('GET', `/issues?state=${state}`)).body.items.map((x: any) => x.id);
+		expect(await ids('in_work')).toEqual([i.id]);
+		expect(await ids('pending')).toEqual([]);
+		expect((await call('POST', `/issues/${i.id}/review`)).body.ticketState).toBe('in_review');
+	});
+
 	test('an omitted boundary is kept and an explicit null clears it', async () => {
 		const { raise, call } = await setup();
 		const i = await raise({ containment: 'step', containmentStepId: 7 });

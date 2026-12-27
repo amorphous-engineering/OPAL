@@ -96,13 +96,11 @@
 	const editing = $derived(editable && isEditing(page.url));
 	const editObservation = $derived(editing && pending);
 	const editResolution = $derived(editing && inWork);
-	// Work starts at the signed disposition for an issue that takes one. One started before
-	// non-conformances took a disposition keeps its start stamp.
-	const startedAt = $derived(
-		disposable ? (issue.dispositionedAt ?? issue.workStartedAt) : issue.workStartedAt
-	);
+	// Work starts at the signed disposition. An issue started before non-conformances took a
+	// disposition keeps its start stamp until it is signed.
+	const startedAt = $derived(issue.dispositionedAt ?? issue.workStartedAt);
 	const startedBy = $derived(
-		disposable && issue.dispositionedAt ? issue.dispositionedBy?.name : issue.workStartedBy?.name
+		issue.dispositionedAt ? issue.dispositionedBy?.name : issue.workStartedBy?.name
 	);
 	/** Waiting on a disposition before the issue can go further. */
 	const awaitingDisposition = $derived(
