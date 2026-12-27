@@ -75,6 +75,34 @@ describe('parts csv import', () => {
 		expect(res.json.rows[4].errors).toContain('Name is required');
 	});
 
+	test('preview flags a text that is longer than the import takes, so the valid rows import', async () => {
+		const { api } = await setup();
+		const { rows } = (
+			await api('POST', '/parts/import/preview', {
+				csv: CSV(['name,unit,category', 'Good,ea,x', `${'n'.repeat(256)},ea,x`, 'Bad,box of fifty pieces each,x', `Bad 2,ea,${'c'.repeat(101)}`])
+			})
+		).json;
+		expect(rows.map((r: any) => r.errors)).toEqual([
+			[],
+			['Name is longer than 255 characters'],
+			['Unit of measure is longer than 20 characters'],
+			['Category is longer than 100 characters']
+		]);
+		const send = rows.filter((r: any) => r.valid).map((r: any) => ({ name: r.name, tier: r.tier, unitOfMeasure: r.unitOfMeasure, category: r.category }));
+		const res = await api('POST', '/parts/import', { rows: send });
+		expect([res.status, res.json.created]).toEqual([200, 1]);
+	});
+
+	test('preview and import both name a required custom field that a row does not have', async () => {
+		const { api, configureProject } = await setup();
+		configureProject({ tiers: [{ level: 1, name: 'T', code: 'T' }], custom_fields: { batch: { type: 'text', required: true } } });
+		const row = (await api('POST', '/parts/import/preview', { csv: 'name\nBolt' })).json.rows[0];
+		expect(row.valid).toBe(false);
+		expect(row.errors[0]).toStartWith('Batch is required');
+		const res = await api('POST', '/parts/import', { rows: [{ name: 'Bolt', tier: 1 }] });
+		expect(res.json).toMatchObject({ created: 0, errors: ['Row 1: Invalid input; metadata.batch: Batch is required'] });
+	});
+
 	test('preview warns about names and external PNs that exist already', async () => {
 		const { api, create } = await setup();
 		await create({ name: 'Bolt', externalPn: 'MCM-1' });

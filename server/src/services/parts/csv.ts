@@ -1,11 +1,12 @@
 /** Parts CSV import: parse and check, then create draft parts row by row. */
-import { OpalError, formatQty, parseQty, PROCUREMENT, TRACKING_TYPES } from '@opal/shared';
+import { OpalError, formatQty, parseQty, PROCUREMENT, TRACKING_TYPES, zPartCreate } from '@opal/shared';
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { zImportPreview, zImportResult } from '@opal/shared';
 import type { Ctx } from '../../context.ts';
 import { part } from '../../db/schema/index.ts';
 import { getProjectConfig } from '../org/project.ts';
+import { projectFieldDefs } from './fields.ts';
 import { createRow, type PartCreateInput } from './index.ts';
 
 export const MAX_IMPORT_ROWS = 5000;
@@ -89,6 +90,15 @@ export function parseCsv(text: string): string[][] {
 	return rows.filter((r) => r.some((f) => f.trim() !== ''));
 }
 
+/** Free text: the import's own contract decides what each one accepts. */
+const TEXTS = {
+	name: 'Name',
+	externalPn: 'External PN',
+	category: 'Category',
+	unitOfMeasure: 'Unit of measure',
+	description: 'Description'
+} as const;
+
 type Preview = z.output<typeof zImportPreview>;
 type Result = z.output<typeof zImportResult>;
 
@@ -120,6 +130,10 @@ export function preview(ctx: Ctx, csv: string): Preview {
 	const config = getProjectConfig(ctx.db);
 	const validTiers = config ? config.tiers.map((t) => t.level) : [1, 2, 3, 4, 5];
 	const lowest = Math.min(...validTiers);
+	// The CSV has no column for a custom field, so a required one refuses every row.
+	const cannotSet = projectFieldDefs(ctx.db)
+		.filter((f) => f.required)
+		.map((f) => `${f.label} is required, and a CSV import cannot set it`);
 
 	const rows = table.map((cells, i): Preview['rows'][number] => {
 		const d: Record<string, string> = {};
@@ -155,6 +169,12 @@ export function preview(ctx: Ctx, csv: string): Preview {
 			}
 		}
 		if (!out.name) errors.push('Name is required');
+		for (const key of Object.keys(TEXTS) as (keyof typeof TEXTS)[]) {
+			const issue = out[key] === null ? undefined : zPartCreate.shape[key].safeParse(out[key]).error?.issues[0];
+			if (!issue) continue;
+			errors.push(`${TEXTS[key]} ${issue.code === 'too_big' ? `is longer than ${issue.maximum} characters` : `is not valid: ${issue.message}`}`);
+		}
+		errors.push(...cannotSet);
 		if (out.tier !== null && !validTiers.includes(out.tier)) {
 			errors.push(`Tier must be one of ${[...validTiers].sort((a, b) => a - b).join(', ')}, got ${out.tier}`);
 		}
@@ -210,7 +230,8 @@ export function importRows(ctx: Ctx, rows: PartCreateInput[], skipDuplicates: bo
 		} catch (e) {
 			ctx.db.run(sql`ROLLBACK TO import_row`);
 			ctx.db.run(sql`RELEASE import_row`);
-			errors.push(`Row ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
+			const fields = e instanceof OpalError ? Object.entries(e.fields ?? {}).map(([k, v]) => `; ${k}: ${v}`) : [];
+			errors.push(`Row ${i + 1}: ${e instanceof Error ? e.message : String(e)}${fields.join('')}`);
 		}
 	});
 	return { created, skipped, errors, firstPn, lastPn };
