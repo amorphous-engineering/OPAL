@@ -219,8 +219,10 @@ export function productionRows(db: Db, m: Model): ProductionRow[] {
 	const booked = new Map<number, number>();
 	for (const mv of moves) booked.set(mv.stockId, (booked.get(mv.stockId) ?? 0) + mv.qty);
 	const planned = new Set(plans.map((p) => p.stockId));
+	// Only an order nobody started can be voided, so its output never got past the plan.
+	const unstarted = m.exec.status === 'cut' || m.exec.status === 'void';
 	for (const p of plans) {
-		out.push(row(p.stockId, booked.get(p.stockId) ?? p.quantity, booked.has(p.stockId) ? 'completed' : m.exec.status === 'cut' ? 'planned' : 'wip'));
+		out.push(row(p.stockId, booked.get(p.stockId) ?? p.quantity, booked.has(p.stockId) ? 'completed' : unstarted ? 'planned' : 'wip'));
 	}
 	for (const [stockId, qty] of booked) if (!planned.has(stockId)) out.push(row(stockId, qty, 'completed'));
 	return out;

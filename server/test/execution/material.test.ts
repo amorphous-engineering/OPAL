@@ -192,6 +192,15 @@ describe('production and finalize', () => {
 		expect(prods[0].status).toBe('wip');
 	});
 
+	test('the output of a voided order reads as planned, never as work in progress', async () => {
+		const t = await setup();
+		const { pid } = await build(t);
+		const e = await t.cut(pid);
+		await t.ok('POST', `/executions/${e.id}/void`, { reason: 'cut twice' });
+		expect((await t.ok('GET', `/executions/${e.id}/productions`)).map((x: any) => x.status)).toEqual(['planned']);
+		expect((await t.ok('GET', `/executions/${e.id}/report`)).endItems.map((x: any) => x.status)).toEqual(['planned']);
+	});
+
 	test('finalize needs a completed execution, books the output at the location and links the components', async () => {
 		const t = await setup();
 		const { comp, pid } = await build(t);
