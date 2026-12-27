@@ -68,6 +68,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = null;
 		const named = rows.filter((r) => r.name.trim());
 		for (const r of named) {

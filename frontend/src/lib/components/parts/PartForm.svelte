@@ -130,6 +130,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = null;
 		if (tier === null) return (error = 'Select a tier');
 		if (!name.trim()) return (error = 'Name is required');

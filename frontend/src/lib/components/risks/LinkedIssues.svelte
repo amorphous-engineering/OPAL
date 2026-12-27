@@ -67,7 +67,7 @@
 
 	async function spawn() {
 		const t = title.trim();
-		if (!t) return;
+		if (!t || busy) return;
 		await run(
 			() => opal.risks.spawnIssue({ id: risk.id, role, title: t }),
 			'Issue created and linked'

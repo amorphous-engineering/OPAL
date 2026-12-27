@@ -366,7 +366,7 @@
 	let comment = $state('');
 	let commentBusy = $state(false);
 	async function postComment() {
-		if (!comment.trim()) return;
+		if (!comment.trim() || commentBusy) return;
 		commentBusy = true;
 		try {
 			await opal.issues.addComment({ id: issue.id, body: comment.trim() });

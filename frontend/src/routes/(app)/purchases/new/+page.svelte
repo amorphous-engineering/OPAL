@@ -68,6 +68,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = null;
 		const lines = rows
 			.filter((r) => r.part)

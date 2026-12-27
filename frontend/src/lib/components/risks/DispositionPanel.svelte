@@ -70,7 +70,7 @@
 
 	async function spawnRealized() {
 		const title = spawnTitle.trim();
-		if (!title) return;
+		if (!title || busy) return;
 		busy = true;
 		try {
 			await opal.risks.spawnIssue({ id: risk.id, role: 'realized', title });

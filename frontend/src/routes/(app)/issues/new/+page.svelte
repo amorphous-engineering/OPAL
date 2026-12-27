@@ -71,7 +71,7 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!title.trim() || !projectId) return;
+		if (busy || !title.trim() || !projectId) return;
 		busy = true;
 		error = null;
 		const text = (v: string) => v.trim() || null;
