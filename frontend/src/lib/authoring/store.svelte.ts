@@ -116,8 +116,8 @@ export class AuthorStore implements DocController {
 	busy = $state(false);
 	focusedOrder = $state<number | null>(null);
 	claimedOrder: number | null = null;
-	/** Server draft that differs from this editor's (someone else edited). */
-	stale = $state<DraftStep[] | null>(null);
+	/** The server's draft differs from this editor's (someone else edited). */
+	stale = $state(false);
 	savedAt = $state<number | null>(null);
 	summary = $state({ dirty: 0, saving: 0, error: 0 });
 	/** Sub-step count and OP count, for the host's page. */
@@ -218,7 +218,7 @@ export class AuthorStore implements DocController {
 	async reload(initial = false) {
 		try {
 			this.reconcile(await this.fetchDraft());
-			this.stale = null;
+			this.stale = false;
 			this.error = null;
 		} catch (e) {
 			if (initial) this.error = e instanceof Error ? e.message : 'Could not load the template';
@@ -1089,7 +1089,7 @@ export class AuthorStore implements DocController {
 		try {
 			const server = await this.fetchDraft();
 			if (this.jobs.size || this.held.size || this.busy) return;
-			if (this.fingerprint(server) !== this.localFingerprint(server)) this.stale = server;
+			if (this.fingerprint(server) !== this.localFingerprint(server)) this.stale = true;
 		} catch {
 			/* transient: the next tick retries */
 		}
@@ -1151,10 +1151,10 @@ export class AuthorStore implements DocController {
 		return JSON.stringify(local);
 	}
 
-	/** Take the other editor's version (nothing local is unsent when this is offered). */
+	/** Take the draft as the server holds it now: the author may have edited since the banner came up. */
 	async refreshFromServer() {
-		if (this.stale) this.reconcile(this.stale);
-		this.stale = null;
+		await this.flushAll();
+		await this.reload();
 		this.onchange();
 	}
 
