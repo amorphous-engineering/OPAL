@@ -84,7 +84,8 @@ export const load: PageLoad = async ({ fetch, url }) => {
 			sort,
 			order,
 			sourceType: (source || undefined) as 'purchase' | undefined,
-			hasStock: depleted ? undefined : true,
+			// These two flags leave out stock that is gone, and include a gauge installed in a unit.
+			hasStock: depleted || flag === 'attention' || flag === 'calibration' ? undefined : true,
 			attention: flag === 'attention' ? true : undefined,
 			expired: flag === 'expired' ? true : undefined,
 			expiringSoon: flag === 'expiring' ? true : undefined,

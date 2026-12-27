@@ -20,6 +20,7 @@ import { auditLog, part, stockMove, stockRecord, user } from '../../db/schema/in
 import { insert, update } from '../../write.ts';
 import { getProjectConfig, getTier, levelDefaults } from '../org/project.ts';
 import { nextDesignator, nextSerial } from '../designators.ts';
+import { stillHeld } from './genealogy.ts';
 import {
 	type NewMove,
 	balanceSql,
@@ -74,9 +75,11 @@ interface Joined {
 	lastCountedAt: string | null;
 }
 
-export function toStockRecord(j: Joined): StockRecord {
+export function toStockRecord(ctx: DbCtx, j: Joined): StockRecord {
 	const { r, p } = j;
 	const daysUntil = r.expirationDate ? daysBetween(today(), r.expirationDate) : null;
+	// A tool that left stock is never due. One installed in a unit is in use and still is.
+	const due = calibrationStatus(p.isTooling, r.calibrationDueAt);
 	return {
 		id: r.id,
 		opalNumber: r.opalNumber,
@@ -99,7 +102,7 @@ export function toStockRecord(j: Joined): StockRecord {
 		lastCountedAt: j.lastCountedAt,
 		lastCalibratedAt: r.lastCalibratedAt,
 		calibrationDueAt: r.calibrationDueAt,
-		calibrationStatus: calibrationStatus(p.isTooling, r.calibrationDueAt),
+		calibrationStatus: due && (j.balance > 0 || stillHeld(ctx.db, r.id)) ? due : null,
 		createdAt: r.createdAt,
 		updatedAt: r.updatedAt
 	};
@@ -115,13 +118,13 @@ export function stockSelect(ctx: DbCtx) {
 export function getStock(ctx: DbCtx, id: number): StockRecord {
 	const row = stockSelect(ctx).where(eq(stockRecord.id, id)).get();
 	if (!row) throw notFound('Stock record');
-	return toStockRecord(row);
+	return toStockRecord(ctx, row);
 }
 
 export function getStockByOpal(ctx: DbCtx, opalNumber: string): StockRecord {
 	const row = stockSelect(ctx).where(eq(stockRecord.opalNumber, opalNumber)).get();
 	if (!row) throw notFound(`Stock record ${opalNumber}`);
-	return toStockRecord(row);
+	return toStockRecord(ctx, row);
 }
 
 /** The raw row for an OPAL number; throws 404. */
@@ -161,6 +164,18 @@ export interface StockFilters {
 
 const never = sql`1 = 0`;
 
+/** Tooling we still have whose calibration is overdue. */
+function calibrationOverdueIds(ctx: DbCtx, at: string): number[] {
+	return ctx.db
+		.select({ id: stockRecord.id })
+		.from(stockRecord)
+		.innerJoin(part, eq(part.id, stockRecord.partId))
+		.where(and(eq(part.isTooling, true), lte(stockRecord.calibrationDueAt, at)))
+		.all()
+		.map((r) => r.id)
+		.filter((id) => stillHeld(ctx.db, id));
+}
+
 function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 	const nowIso = now();
 	const conds: (SQL | undefined)[] = [
@@ -198,16 +213,15 @@ function stockWhere(ctx: DbCtx, f: StockFilters): SQL | undefined {
 			lte(stockRecord.expirationDate, today(STOCK_ATTENTION_DAYS))
 		);
 	}
-	const calOverdue = and(
-		eq(part.isTooling, true),
-		sql`${stockRecord.calibrationDueAt} IS NOT NULL`,
-		lte(stockRecord.calibrationDueAt, nowIso)
-	);
-	if (f.calibrationOverdue) conds.push(calOverdue);
+	const calOverdue = () => {
+		const ids = calibrationOverdueIds(ctx, nowIso);
+		return ids.length ? inArray(stockRecord.id, ids) : never;
+	};
+	if (f.calibrationOverdue) conds.push(calOverdue());
 	if (f.attention) {
 		conds.push(
 			or(
-				calOverdue,
+				calOverdue(),
 				and(
 					sql`${balanceSql} > 0`,
 					sql`${stockRecord.expirationDate} IS NOT NULL`,
@@ -259,7 +273,7 @@ export function listStock(
 		.offset(offset)
 		.all();
 	return {
-		items: rows.map(toStockRecord),
+		items: rows.map((r) => toStockRecord(ctx, r)),
 		next: offset + rows.length < total ? String(offset + rows.length) : null,
 		total
 	};
@@ -595,7 +609,9 @@ export function partSummary(ctx: DbCtx, partId: number) {
 		.orderBy(stockRecord.id)
 		.all();
 	const total = rows.reduce((s, r) => s + r.balance, 0);
-	const dues = rows.map((r) => r.r.calibrationDueAt).filter((d): d is string => !!d);
+	const dues = rows
+		.filter((r) => p.isTooling && r.r.calibrationDueAt && stillHeld(ctx.db, r.r.id))
+		.map((r) => r.r.calibrationDueAt!);
 	const earliest = dues.length ? dues.reduce((a, b) => (a < b ? a : b)) : null;
 	return {
 		partId: p.id,
