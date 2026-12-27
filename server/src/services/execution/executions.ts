@@ -350,7 +350,8 @@ export function previewCut(
 		}
 	}
 	// A part in both kits is drawn from the same stock: the steps have what the procedure kit leaves.
-	const kitDraw = new Map(snap.kit.map((k) => [k.partId, parseQty(k.quantity) * input.quantity]));
+	// Tooling comes back, so it takes nothing.
+	const kitDraw = new Map(snap.kit.filter((k) => k.usage !== 'tooling').map((k) => [k.partId, parseQty(k.quantity) * input.quantity]));
 	const left = (id: number) => Math.max(0, have(id) - (kitDraw.get(id) ?? 0)) as Qty;
 	const stepKit = [...agg.values()]
 		.sort((a, b) => a.partId - b.partId || a.usage.localeCompare(b.usage))
