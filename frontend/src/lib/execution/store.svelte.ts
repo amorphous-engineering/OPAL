@@ -591,8 +591,10 @@ export class ExecutionStore implements DocController {
 		for (const f of fields) {
 			const v = this.fieldValue(step, f.name);
 			if (f.type === 'boolean') data[f.name] = typeof v === 'boolean' ? v : null;
-			else if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) data[f.name] = null;
-			else data[f.name] = v;
+			else if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length))
+				data[f.name] = null;
+			// A number field keeps its text while it is typed; the record takes the number.
+			else data[f.name] = f.type === 'number' ? Number(v) : v;
 		}
 		return data;
 	}
