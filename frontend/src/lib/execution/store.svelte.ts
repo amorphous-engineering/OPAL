@@ -479,10 +479,13 @@ export class ExecutionStore implements DocController {
 
 	/** j/k and arrows move the cursor, Enter toggles, c claims, n opens the note field. */
 	handleKey(e: KeyboardEvent) {
-		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		// A control that already answered the key keeps it: a row its Enter, a toggle its arrows.
+		if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
 		const t = e.target as HTMLElement | null;
 		if (t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)) return;
 		if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+		// In a menu, letters find an item. Enter presses the button or link that has the focus.
+		if (t?.closest('[role="menu"]') || (e.key === 'Enter' && t?.closest('button, a'))) return;
 		const rows = visibleRows(this.shownOps, (op) => this.isOpen(`op:${op.order}`));
 		if (!rows.length) return;
 		const idx = rows.findIndex((r) => r.step.order === this.focusedOrder);
@@ -490,6 +493,8 @@ export class ExecutionStore implements DocController {
 			e.preventDefault();
 			const r = rows[Math.min(rows.length - 1, Math.max(0, to))];
 			this.focusedOrder = r.step.order;
+			// Enter now acts on this row, not on the row or button that was last clicked.
+			(document.activeElement as HTMLElement | null)?.blur();
 			(
 				document.getElementById(`step-${r.step.order}`) ??
 				document.getElementById(`op-${r.op.order}`)
