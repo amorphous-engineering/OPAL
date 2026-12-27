@@ -89,13 +89,12 @@ export function clock(now: Date): string {
 	return `${f.y}-${f.mo}-${f.d} ${f.h}:${f.mi}:${f.s}`;
 }
 
-/** 2026-10-22 (date-only values are rendered as given, never shifted by timezone). */
+/**
+ * 2026-10-22 (date-only values are rendered as given, never shifted by timezone). A timestamp is
+ * always an instant, so a caller that stores a calendar date as one passes only its date part.
+ */
 export function date(value: string | Date | null | undefined): string {
 	if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-	// A date stored as midnight UTC (2026-11-03T00:00:00Z) is a calendar date, not an instant.
-	if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T00:00:00(\.0+)?Z$/.test(value)) {
-		return value.slice(0, 10);
-	}
 	const d = toDate(value);
 	if (!d) return '—';
 	const f = fields(d);

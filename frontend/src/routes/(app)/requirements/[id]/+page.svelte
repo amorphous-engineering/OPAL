@@ -563,7 +563,7 @@
 								})}
 							aria-label="TBR due"
 						/>
-					{:else}<Timestamp value={req.tbrDue} dateOnly />{/if}
+					{:else}<Timestamp value={req.tbrDue?.slice(0, 10)} dateOnly />{/if}
 				</DetailRow>
 				{#if req.lifecycleState === 'cancelled'}
 					<DetailRow label="Cancelled">
