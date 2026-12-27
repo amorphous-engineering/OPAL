@@ -57,6 +57,7 @@
 		}, 300);
 	}
 
+	let editor = $state<ReturnType<typeof TemplateEditor>>();
 	let publishing = $state(false);
 	let editingDetails = $state(false);
 	let cloning = $state(false);
@@ -108,6 +109,7 @@
 		if (!ok) return;
 		try {
 			await opal.procedures.delete({ id: p.id });
+			editor?.abandon();
 			toast.success('Template deleted');
 			await goto('/procedures');
 		} catch (e) {
@@ -194,7 +196,14 @@
 	{/if}
 	{#if editing}
 		{#key p.id}
-			<TemplateEditor {data} {unpublished} {startable} onchange={draftChanged} onreload={reload} />
+			<TemplateEditor
+				bind:this={editor}
+				{data}
+				{unpublished}
+				{startable}
+				onchange={draftChanged}
+				onreload={reload}
+			/>
 		{/key}
 	{:else}
 		{#key `${p.id}:${p.updatedAt}`}

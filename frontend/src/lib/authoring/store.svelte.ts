@@ -51,6 +51,8 @@ void parseQty;
 
 const TEXT_DELAY = 700;
 const POLL_MS = 20000;
+/** How often `settle` sends again when edits keep coming while it sends. */
+const SETTLE_ROUNDS = 10;
 /** Templates up to this many steps open every step body by default. */
 const SMALL_DOC = 12;
 
@@ -615,9 +617,27 @@ export class AuthorStore implements DocController {
 	}
 
 	async flushAll() {
-		const running: Promise<void>[] = [];
-		for (const job of this.jobs.values()) running.push(job.once ? job.chain : this.runJob(job));
-		await Promise.all(running);
+		await this.flush([...this.jobs.values()]);
+	}
+
+	private async flush(jobs: Job[]) {
+		await Promise.all(jobs.map((job) => (job.once ? job.chain : this.runJob(job))));
+	}
+
+	/** Send everything unsent. Null when it is all saved, else what is not and why. */
+	async settle(): Promise<string | null> {
+		await this.flushAll();
+		// An edit made while that went out goes out too. Someone who never stops typing is told so.
+		const open = () =>
+			[...this.jobs.values()].filter((j) => j.state === 'dirty' || j.state === 'saving');
+		for (let round = 0; open().length && round < SETTLE_ROUNDS; round++) await this.flush(open());
+		const left =
+			[...this.held.values()][0] ??
+			[...this.jobs.values()].find((j) => j.state === 'error') ??
+			open()[0];
+		if (!left) return null;
+		const at = this.byId.get(left.stepId);
+		return `${at?.is_op ? 'OP' : 'Step'} ${at?.number ?? ''} is not saved: ${left.error ?? 'It still changes'}`;
 	}
 
 	async retry() {
@@ -978,18 +998,20 @@ export class AuthorStore implements DocController {
 		};
 		this.jobs.set(job.key, job);
 		this.refreshSummary(stepId);
-		try {
-			const running = run();
-			job.chain = running.catch(() => {});
-			await running;
-			this.savedAt = Date.now();
-			this.noteChanged();
-		} catch (e) {
-			toastError(e);
-		} finally {
-			this.jobs.delete(job.key);
-			this.refreshSummary(stepId);
-		}
+		// Whoever waits for the chain finds the job gone when it ends.
+		job.chain = (async () => {
+			try {
+				await run();
+				this.savedAt = Date.now();
+				this.noteChanged();
+			} catch (e) {
+				toastError(e);
+			} finally {
+				this.jobs.delete(job.key);
+				this.refreshSummary(stepId);
+			}
+		})();
+		await job.chain;
 	}
 
 	addImages = async (step: DocStep, files: File[]) => {
