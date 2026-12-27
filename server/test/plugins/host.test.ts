@@ -177,6 +177,62 @@ describe('plugin host', () => {
 		expect(res.status).toBe(401);
 	});
 
+	describe('while the old process is still ending', () => {
+		const alive = () =>
+			readFileSync(join(process.env.OPAL_DATA_DIR!, 'plugin-data', 'echo', 'pids'), 'utf8')
+				.trim()
+				.split('\n')
+				.filter((pid) => {
+					try {
+						return process.kill(Number(pid), 0);
+					} catch {
+						return false;
+					}
+				});
+		const liveTokens = () => db.select().from(apiToken).all().filter((t) => !t.revokedAt).length;
+
+		beforeEach(async () => {
+			addPlugin(db);
+			await host.start('echo');
+			await until(() => host.process('echo').state === 'running');
+			await get('/linger');
+		});
+
+		test('two restarts leave one process, and stop ends it', async () => {
+			await Promise.all([host.start('echo'), host.start('echo')]);
+			await until(() => host.process('echo').state === 'running');
+			expect(alive()).toEqual([String(host.process('echo').pid)]);
+			await host.stop('echo');
+			expect(alive()).toEqual([]);
+		});
+
+		test('a second restart does not cut its shutdown short', async () => {
+			const old = host.process('echo').pid;
+			const done = [host.start('echo'), host.start('echo')];
+			await Bun.sleep(100);
+			expect(alive()).toEqual([String(old)]);
+			await Promise.all(done);
+		});
+
+		test('a plugin turned off and on again runs, with a token that works', async () => {
+			await Promise.all([host.stop('echo'), host.start('echo')]);
+			await until(() => host.process('echo').state === 'running');
+			await flush();
+			expect(alive()).toEqual([String(host.process('echo').pid)]);
+			expect(liveTokens()).toBe(1);
+			expect((await get('/call?path=/auth/me')).status).toBe(200);
+		});
+
+		test('a plugin turned on and off again stays off, without a token', async () => {
+			await Promise.all([host.start('echo'), host.stop('echo')]);
+			await flush();
+			await Bun.sleep(300);
+			expect(host.process('echo').state).toBe('stopped');
+			expect(alive()).toEqual([]);
+			expect(liveTokens()).toBe(0);
+		});
+	});
+
 	test('a crashed plugin restarts with a new process and the log keeps its output', async () => {
 		addPlugin(db);
 		await host.start('echo');

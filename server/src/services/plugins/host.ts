@@ -32,6 +32,8 @@ interface Entry {
 	gen: number;
 	state: PluginProcess['state'];
 	proc: Bun.Subprocess | null;
+	/** Set while `proc` ends after a signal. */
+	ending: Promise<void> | null;
 	port: number | null;
 	pid: number | null;
 	confinement: PluginProcess['confinement'];
@@ -115,6 +117,7 @@ export class PluginHost implements PluginRuntime {
 				gen: 0,
 				state: 'stopped',
 				proc: null,
+				ending: null,
 				port: null,
 				pid: null,
 				confinement: null,
@@ -192,33 +195,47 @@ export class PluginHost implements PluginRuntime {
 			const row = findPlugin(this.db, key);
 			if (!row?.enabled) return;
 			const e = this.entry(key);
-			await this.halt(e);
+			const gen = await this.halt(e);
+			// A later start or stop came in while the old process ended. It owns the entry now.
+			if (e.gen !== gen) return;
 			e.restarts = 0;
 			e.backoff = this.o().backoffStartMs;
-			await this.launch(key, e.gen);
+			await this.launch(key, gen);
 		} catch (err) {
 			console.error(`Plugin ${key} failed to start: ${(err as Error).message}`);
 		}
 	}
 
-	/** Kills the process, cancels a pending restart and invalidates its callbacks. */
-	private async halt(e: Entry): Promise<void> {
-		e.gen++;
+	/**
+	 * Kills the process, cancels a pending restart and invalidates its callbacks. Resolves with the
+	 * caller's generation once the process is gone. The entry is the caller's only while it is current.
+	 */
+	private async halt(e: Entry): Promise<number> {
+		const gen = ++e.gen;
 		if (e.timer) clearTimeout(e.timer);
 		e.timer = null;
-		const proc = e.proc;
-		e.proc = null;
-		if (proc) {
-			proc.kill('SIGTERM');
-			const t = setTimeout(() => proc.kill('SIGKILL'), this.o().killAfterMs);
-			e.exitCode = await proc.exited;
-			clearTimeout(t);
-		}
+		await this.end(e);
+		if (e.gen !== gen) return gen;
 		e.state = 'stopped';
 		e.port = null;
 		e.pid = null;
 		e.confinement = null;
 		e.runningSince = null;
+		return gen;
+	}
+
+	/** Overlapping callers wait for the same end. A second SIGTERM would cut the plugin's own shutdown short. */
+	private end(e: Entry): Promise<void> {
+		const proc = e.proc;
+		if (!proc) return Promise.resolve();
+		return (e.ending ??= (async () => {
+			proc.kill('SIGTERM');
+			const t = setTimeout(() => proc.kill('SIGKILL'), this.o().killAfterMs);
+			e.exitCode = await proc.exited;
+			clearTimeout(t);
+			e.proc = null;
+			e.ending = null;
+		})());
 	}
 
 	/** Mints the token, spawns the process and watches it. `gen` is the generation that owns this run. */
@@ -240,6 +257,7 @@ export class PluginHost implements PluginRuntime {
 		e.confinement = null;
 		e.userId = row.userId;
 		const port = await freePort();
+		if (e.gen !== gen) return;
 		const raw = newToken(API_TOKEN_PREFIX);
 		const data = pluginDataDir(key);
 		mkdirSync(data, { recursive: true });
@@ -361,8 +379,9 @@ export class PluginHost implements PluginRuntime {
 	async stop(key: string): Promise<void> {
 		const e = this.entry(key);
 		const userId = findPlugin(this.db, key)?.userId ?? e.userId;
-		await this.halt(e);
+		// Queued before the wait: a start that comes in meanwhile mints its token after this, and keeps it.
 		if (userId !== null) this.queueRevoke(userId);
+		await this.halt(e);
 	}
 
 	async forget(key: string): Promise<void> {
