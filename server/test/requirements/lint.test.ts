@@ -238,4 +238,24 @@ describe('lint and redline stay bounded on long text', () => {
 			{ op: 'insert', text: b }
 		]);
 	});
+
+	const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`);
+	const side = (segs: ReturnType<typeof redlineSegments>, other: 'insert' | 'delete') =>
+		segs.filter((s) => s.op !== other).map((s) => s.text).join('');
+
+	test('redline of texts that share only single words is bounded and keeps both texts whole', () => {
+		const a = words(1000).join(' ');
+		const b = words(1000).join('\t');
+		let segs: ReturnType<typeof redlineSegments> = [];
+		expect(ms(() => (segs = redlineSegments(a, b)))).toBeLessThan(1000);
+		expect(side(segs, 'insert')).toBe(a);
+		expect(side(segs, 'delete')).toBe(b);
+	});
+
+	test('a few edits in a text of 900 words still mark only the changed words', () => {
+		const old = words(900);
+		const next = old.map((w, i) => (i % 100 === 50 ? `new${i}` : w));
+		const segs = redlineSegments(old.join(' '), next.join(' '));
+		expect(segs.filter((s) => s.op === 'insert').map((s) => s.text)).toEqual(next.filter((w) => w.startsWith('new')));
+	});
 });
