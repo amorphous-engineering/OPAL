@@ -61,7 +61,7 @@ export function pageNumber(): number {
  * The default order keeps the URL clean (no params).
  */
 export function urlSort(def: SortState | null) {
-	return {
+	const sort = {
 		get value(): SortState | null {
 			const key = page.url.searchParams.get('sort');
 			if (!key) return def;
@@ -69,11 +69,15 @@ export function urlSort(def: SortState | null) {
 			return { key, dir: dir === 'asc' || dir === 'desc' ? dir : (def?.dir ?? 'asc') };
 		},
 		set(next: SortState | null) {
-			const n = next ?? def;
+			// DataTable goes ascending, descending, cleared. Cleared is the default, so a column that is
+			// descending by default would land where it started. It turns ascending instead.
+			const stuck = !next && def?.dir === 'desc' && sort.value?.key === def.key;
+			const n: SortState | null = stuck ? { key: def.key, dir: 'asc' } : (next ?? def);
 			const isDefault = !n || (n.key === def?.key && n.dir === def?.dir);
 			setQuery(isDefault ? { sort: null, dir: null } : { sort: n.key, dir: n.dir }, {
 				replace: true
 			});
 		}
 	};
+	return sort;
 }
