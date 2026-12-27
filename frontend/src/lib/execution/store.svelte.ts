@@ -84,6 +84,8 @@ export class ExecutionStore implements DocController {
 	private drafts = $state<Record<number, Record<string, unknown>>>({});
 	private noteBodies = $state<Record<number, string>>({});
 	private noteFiles = $state<Record<number, File[]>>({});
+	/** Notes saved without all of their files: the files still in the box go on them. */
+	private notesOwed: Record<number, number> = {};
 	private errors = $state<Record<number, Record<string, string>>>({});
 	private stock: Record<number, StockRecord[]> = {};
 	private statusByKey: Record<string, string> = {};
@@ -542,16 +544,14 @@ export class ExecutionStore implements DocController {
 		files: (step) => this.noteFiles[step.order] ?? [],
 		setFiles: (step, files) => {
 			this.noteFiles[step.order] = files;
+			// With the refused files taken out, that note is finished.
+			if (!files.length) delete this.notesOwed[step.order];
 		},
 		save: async (step) => {
 			const body = this.noteDraft.body(step).trim();
 			const files = this.noteDraft.files(step);
 			if (!body && !files.length) return true;
-			if (!(await this.actions.addNote?.(step, body, files))) return false;
-			delete this.noteBodies[step.order];
-			delete this.noteFiles[step.order];
-			write(this.key('note'), this.noteBodies);
-			return true;
+			return (await this.actions.addNote?.(step, body, files)) ?? false;
 		}
 	};
 
@@ -740,25 +740,35 @@ export class ExecutionStore implements DocController {
 			}
 		},
 		addNote: async (step, body, files = []) => {
+			const order = step.order;
 			try {
-				const note = await opal.execution.addNote({
-					id: this.id,
-					stepId: step.order,
-					// A note needs words. With files alone, their names are the words.
-					body: body || files.map((f) => f.name).join(', ')
-				});
+				// Each part leaves the box once it is on the record, so a refused file never writes its note
+				// twice. Without new text, the files that stayed belong to the note already there.
+				if (body || !this.notesOwed[order]) {
+					const note = await opal.execution.addNote({
+						id: this.id,
+						stepId: order,
+						// A note needs words. With files alone, their names are the words.
+						body: body || files.map((f) => f.name).join(', ')
+					});
+					this.notesOwed[order] = note.id;
+					delete this.noteBodies[order];
+					write(this.key('note'), this.noteBodies);
+				}
 				for (const file of files) {
 					const fd = new FormData();
 					fd.append('file', file);
 					fd.append('ownerType', 'step_note');
-					fd.append('ownerId', String(note.id));
+					fd.append('ownerId', String(this.notesOwed[order]));
 					await api.post('/attachments', fd);
+					this.noteFiles[order] = (this.noteFiles[order] ?? []).filter((f) => f !== file);
 				}
+				delete this.notesOwed[order];
 				await this.changed();
 				return true;
 			} catch (e) {
 				toastError(e, 'Failed to add note');
-				// The note may already exist; show it rather than invite a duplicate.
+				// The note may be on the record without its files: show it.
 				await this.changed().catch(() => {});
 				return false;
 			}
