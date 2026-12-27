@@ -387,7 +387,7 @@ export const risks = {
 		method: 'DELETE',
 		path: '/risks/:id',
 		summary:
-			'Delete a risk that was never accepted and never realized. Others are closed instead.',
+			'Delete a live risk that was never accepted and never realized. Others are closed instead, and a closed risk stays.',
 		input: z.object(idParam),
 		output: zOk,
 		access: 'signed-in',

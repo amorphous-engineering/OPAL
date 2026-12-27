@@ -700,6 +700,16 @@ describe('history, review stamp and delete', () => {
 		expect((await t.call('DELETE', `/risks/${r.id}`)).status).toBe(409);
 	});
 
+	test('a closed risk stays in the register', async () => {
+		const t = await setup();
+		const r = await t.mk();
+		await t.call('POST', `/risks/${r.id}/disposition`, { disposition: 'closed', note: 'seat replaced' });
+		const x = await t.call('DELETE', `/risks/${r.id}`);
+		expect(x.status).toBe(409);
+		expect(x.body.message).toContain('is closed');
+		expect((await t.call('GET', `/risks/${r.id}`)).status).toBe(200);
+	});
+
 	test('the lint endpoint returns findings, underline segments and the accept flag', async () => {
 		const t = await setup();
 		const x = (await t.call('POST', '/risks/lint', { condition: 'It may leak', consequence: 'sad' })).body;

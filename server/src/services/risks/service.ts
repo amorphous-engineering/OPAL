@@ -337,6 +337,9 @@ export function deleteRisk(ctx: Ctx, id: number): { ok: true } {
 			'A risk that was accepted or realized stays in the register. Close it instead'
 		);
 	}
+	// The reason it closed is on the record, so the record stays.
+	if (row.disposition === 'closed')
+		throw conflict('risk_state', `${row.riskNumber} is closed, so it stays in the register`);
 	remove(ctx, risk, id);
 	return { ok: true };
 }
