@@ -251,6 +251,22 @@ describe('derived status', () => {
 		await t.complete(e.id, '1');
 		expect((await t.get(e.id)).status).toBe('completed');
 	});
+
+	test('a contingency OP that was started is finished or skipped before the work order completes', async () => {
+		const t = await setup();
+		const p = await t.proc('Contingent');
+		await t.step(p.id, 'Main');
+		const c = await t.step(p.id, 'Safe the stand', { isContingency: true });
+		await t.step(p.id, 'Close valve', { parentId: c.id });
+		await t.step(p.id, 'Vent', { parentId: c.id });
+		await t.ok('POST', `/procedures/${p.id}/publish`, {});
+		const e = await t.cut(p.id);
+		await t.complete(e.id, 'C901.1');
+		expect((await t.complete(e.id, '1')).json.executionCompleted).toBe(false);
+		expect((await t.complete(e.id, 'C901.2')).json.executionCompleted).toBe(true);
+		const untouched = await t.cut(p.id);
+		expect((await t.complete(untouched.id, '1')).json.executionCompleted).toBe(true);
+	});
 });
 
 describe('work order numbers', () => {

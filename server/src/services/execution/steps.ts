@@ -102,8 +102,9 @@ export function checkCompletion(ctx: Ctx, executionId: number): boolean {
 	}
 	for (const r of m.rows) {
 		if (!r.isContingency && !isTerminal(r.se.status)) return false;
-		// A touched contingency step blocks completion; an untouched one does not.
-		if (r.isContingency && r.se.status === 'awaiting_signoff') return false;
+		// A touched contingency OP blocks completion until it is finished or skipped; an untouched one does not.
+		const touched = r.se.status === 'awaiting_signoff' || (m.children.get(r.id) ?? []).some((k) => k.se.status !== 'pending');
+		if (r.isContingency && !isTerminal(r.se.status) && touched) return false;
 	}
 	if (st.all.length) return false;
 	update(ctx, execution, executionId, { status: 'completed', completedAt: now() });
