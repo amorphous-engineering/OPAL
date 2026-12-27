@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test, spyOn } from 'bun:test';
 
 // The sanitizer needs a DOM and the part lookup needs the server. Neither decides what is tested here.
 mock.module('dompurify', () => ({
@@ -27,15 +27,20 @@ describe('the time to parse a text is bounded', () => {
 	const asTyped = '**not bold**';
 
 	test('a text over the budget shows as typed', () => {
+		// Each look at the clock is a second later, so a fast computer does not finish in time.
+		let at = performance.now();
+		const clock = spyOn(performance, 'now').mockImplementation(() => (at += 1001));
 		for (const slow of [
 			'*a '.repeat(5_000),
 			'snake_'.repeat(2_500),
 			`${'a'.repeat(15_000)}@`,
 			`a${' '.repeat(15_000)}b`,
-			`${'- '.repeat(5_000)}a`
+			`${'- '.repeat(5_000)}a`,
+			`${'> '.repeat(60)}a${'\nb'.repeat(16_000)}`
 		]) {
 			expect(markdown(`${slow}\n\n${asTyped}`)).toEndWith(`${asTyped}</p>`);
 		}
+		clock.mockRestore();
 	}, 30_000);
 
 	test('a long text of normal paragraphs, lists and tables renders', () => {
@@ -47,6 +52,11 @@ describe('the time to parse a text is bounded', () => {
 		const html = markdown(Array(320).fill(part).join('\n\n'));
 		expect(part.length * 320).toBeGreaterThan(64_000);
 		expect(html.split('<strong>six bolts</strong>')).toHaveLength(321);
+	});
+
+	test('a text over the budget that is quick to parse renders', () => {
+		const item = `- first\n\n${Array.from({ length: 200 }, (_, i) => `  Paragraph ${i} with **bold** and [a link](/parts/7) in the same list item.`).join('\n\n')}`;
+		expect(markdown(item).split('<strong>')).toHaveLength(201);
 	});
 
 	test('one paragraph of 4,000 characters renders, with marks in every word', () => {
