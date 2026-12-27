@@ -168,7 +168,8 @@
 				if (v !== '') values[d.key] = v;
 			} else if (d.type === 'boolean') values[d.key] = v;
 			else if (d.type === 'project-map') values[d.key] = v;
-			else if (d.type === 'number') values[d.key] = v === '' ? null : Number(v);
+			// A number input binds null once it is cleared.
+			else if (d.type === 'number') values[d.key] = (v ?? '') === '' ? null : Number(v);
 			else if (d.type === 'json') {
 				if (v === '') values[d.key] = null;
 				else

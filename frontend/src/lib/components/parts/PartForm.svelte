@@ -135,6 +135,8 @@
 		if (tier === null) return (error = 'Select a tier');
 		if (!name.trim()) return (error = 'Name is required');
 		busy = true;
+		// A number input binds a number, or null once it is cleared.
+		const interval = String(calibration ?? '').trim();
 		try {
 			const fields = {
 				externalPn: externalPn.trim() || null,
@@ -146,7 +148,7 @@
 				procurement,
 				reorderPoint: String(reorder).trim() === '' ? null : String(reorder).trim(),
 				isTooling: tooling,
-				calibrationIntervalDays: tooling && calibration.trim() ? Number(calibration) : null,
+				calibrationIntervalDays: tooling && interval ? Number(interval) : null,
 				metadata: buildMetadata(schema0.customFields, metaVals, s0?.metadata)
 			};
 			if (variantMode) {

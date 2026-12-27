@@ -47,10 +47,12 @@
 		e.preventDefault();
 		if (!line) return;
 		error = null;
+		// A number input binds null once it is cleared.
+		const price = String(cost ?? '').trim();
 		const body: Record<string, string | null> = {};
 		if (String(qty).trim() !== line.qtyOrdered) body.qtyOrdered = String(qty).trim();
-		if (!costLocked && String(cost).trim() !== (line.unitCost ?? '')) {
-			body.unitCost = String(cost).trim() === '' ? null : String(cost).trim();
+		if (!costLocked && price !== (line.unitCost ?? '')) {
+			body.unitCost = price || null;
 		}
 		if (destination.trim() !== (line.destination ?? ''))
 			body.destination = destination.trim() || null;

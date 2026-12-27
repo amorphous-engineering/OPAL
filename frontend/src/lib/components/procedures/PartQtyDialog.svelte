@@ -38,7 +38,8 @@
 		if (!chosen) return;
 		busy = true;
 		try {
-			await onsubmit(chosen.id, quantity.trim());
+			// A number input binds a number, not text.
+			await onsubmit(chosen.id, String(quantity ?? '').trim());
 			open = false;
 		} catch (err) {
 			toastError(err);
