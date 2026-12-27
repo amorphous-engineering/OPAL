@@ -186,11 +186,13 @@
 			stock = found;
 			for (const s of shares) {
 				const records = found[s.part_id] ?? [];
-				// A line starts over when its remainder changed or its source is used up. The others
-				// keep what was typed.
+				// A line starts over when its remainder changed or its source no longer holds it. The
+				// others keep what was typed.
 				const p = pick[s.key];
-				const usable = !p?.record || records.some((r) => String(r.id) === p.record);
-				if (p?.need === s.need && usable) continue;
+				const holds = records.some(
+					(r) => String(r.id) === p?.record && Number(r.quantity) >= Number(p.qty)
+				);
+				if (p?.need === s.need && holds) continue;
 				// Oldest stock first, less what the other lines of the part take from it. Draw what it
 				// holds, and the rest comes from the next oldest. A part with no stock draws 0, so it does
 				// not hold back the other lines.
@@ -204,9 +206,11 @@
 						})
 					);
 				const oldest = records.find((r) => free(r) > 0);
+				// The step had this part and somebody took it out, so nobody may want another in.
+				const takenOut = s.at?.step.consumptions.some((c) => c.put_back && c.part_id === s.part_id);
 				pick[s.key] = {
 					record: oldest ? String(oldest.id) : '',
-					qty: String(oldest ? Math.min(s.need, free(oldest)) : 0),
+					qty: String(oldest && !takenOut ? Math.min(s.need, free(oldest)) : 0),
 					need: s.need
 				};
 			}
