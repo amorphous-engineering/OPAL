@@ -45,6 +45,9 @@ interface Entry {
 	userId: number | null;
 }
 
+/** Characters kept of one line. `maxLines` alone does not bound the log: a plugin decides how long a line is. */
+const MAX_LINE = 8192;
+
 const systemCtx = (db: Db): Ctx => ({ db, actor: { kind: 'system' }, op: 'plugins.host' });
 
 /**
@@ -155,7 +158,8 @@ export class PluginHost implements PluginRuntime {
 		const at = now();
 		for (const line of text.split(/\r?\n/)) {
 			if (line === '') continue;
-			e.lines.push(source === 'out' ? `${at} ${line}` : `${at} [err] ${line}`);
+			const kept = line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line;
+			e.lines.push(source === 'out' ? `${at} ${kept}` : `${at} [err] ${kept}`);
 		}
 		const max = this.o().maxLines;
 		if (e.lines.length > max) e.lines.splice(0, e.lines.length - max);
@@ -167,12 +171,15 @@ export class PluginHost implements PluginRuntime {
 		let rest = '';
 		try {
 			for await (const chunk of stream) {
-				rest += decoder.decode(chunk, { stream: true });
-				const cut = rest.lastIndexOf('\n');
+				const text = decoder.decode(chunk, { stream: true });
+				const cut = text.lastIndexOf('\n');
 				if (cut >= 0) {
-					this.push(e, source, rest.slice(0, cut));
-					rest = rest.slice(cut + 1);
+					this.push(e, source, rest + text.slice(0, cut));
+					rest = '';
 				}
+				// One more than push() keeps, so it can tell the line was longer. The work per chunk stays
+				// the same however long the line gets.
+				rest = (rest + text.slice(cut + 1)).slice(0, MAX_LINE + 1);
 			}
 		} catch {
 			// the stream closes with the process

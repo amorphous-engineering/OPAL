@@ -21,6 +21,12 @@ Bun.serve({
 			setTimeout(() => process.exit(3), 10);
 			return Response.json({ ok: true });
 		}
+		if (url.pathname === '/long-line') {
+			const block = 'x'.repeat(1024 * 1024);
+			for (let i = 0; i < Number(url.searchParams.get('mb')); i++) await Bun.write(Bun.stdout, block);
+			await Bun.write(Bun.stdout, '\nnext line\n');
+			return Response.json({ ok: true });
+		}
 		if (url.pathname === '/say') {
 			console.log('hello from echo');
 			console.error('trouble from echo');

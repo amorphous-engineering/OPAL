@@ -193,6 +193,17 @@ describe('plugin host', () => {
 		expect(log.some((l) => l.includes('exited with code 3'))).toBe(true);
 	});
 
+	test('the log keeps the start of a line that is too long, and the lines after it', async () => {
+		addPlugin(db);
+		await host.start('echo');
+		await until(() => host.process('echo').state === 'running');
+		await get('/long-line?mb=4');
+		await until(() => host.log('echo').some((l) => l.endsWith('next line')));
+		const long = host.log('echo').filter((l) => l.includes('xxx'));
+		expect(long).toHaveLength(1);
+		expect(long[0]).toMatch(/^\S+Z x{8192}…$/);
+	});
+
 	test('a stopped plugin does not restart', async () => {
 		addPlugin(db);
 		await host.start('echo');
