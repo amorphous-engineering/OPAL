@@ -85,7 +85,7 @@ OPAL serves plain HTTP. Passwords and session cookies cross the network in clear
 
 ### Sign-in limits
 
-Wrong passwords are limited per person and address: 10 in 5 minutes, and 30 in a day from an address where that person has no live session. Past 50 wrong tries at a name in 15 minutes, addresses where that person has no live session take turns. Passkeys and single sign-on have none of these limits.
+Wrong passwords are limited per person and address: 10 in 5 minutes, and 30 in a day from an address where that person has no live session. Past 50 wrong tries at a name in 15 minutes, addresses where that person has no live session take turns. Passkeys and single sign-on have none of these limits. Changing a password takes 10 wrong current passwords in 5 minutes, counted per person.
 
 Past the limit in a day, even the right password is refused for as long as the message says, up to 24 hours. To get in sooner:
 
