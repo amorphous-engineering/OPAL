@@ -6,6 +6,7 @@
 import type { Context, Hono } from 'hono';
 import type { Ctx } from '../context.ts';
 import type { Db } from '../db/client.ts';
+import { publicBodyLimit } from '../http/limits.ts';
 import { exchangeCode, OAuthError, refresh, registerClient } from '../services/auth/oauth.ts';
 import { inTransaction } from '../services/auth/tx.ts';
 import { requestBase } from './base-url.ts';
@@ -37,7 +38,7 @@ export function mountOauth(app: Hono, db: Db): void {
 		});
 	});
 
-	app.post('/oauth/register', async (c) => {
+	app.post('/oauth/register', publicBodyLimit, async (c) => {
 		try {
 			const body = await c.req.json().catch(() => null);
 			const client = registerClient(body);
@@ -58,7 +59,7 @@ export function mountOauth(app: Hono, db: Db): void {
 		}
 	});
 
-	app.post('/oauth/token', async (c) => {
+	app.post('/oauth/token', publicBodyLimit, async (c) => {
 		const form = Object.fromEntries(
 			[...new URLSearchParams(await c.req.text().catch(() => ''))].map(([k, v]) => [k, v])
 		) as Record<string, string | undefined>;

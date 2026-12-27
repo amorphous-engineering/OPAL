@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createApp } from '../../src/app.ts';
-import { DEFAULT_MAX_JSON_BYTES, maxJsonBytes, maxRequestBytes } from '../../src/http/limits.ts';
+import { DEFAULT_MAX_JSON_BYTES, MAX_PUBLIC_JSON_BYTES, maxJsonBytes, maxRequestBytes } from '../../src/http/limits.ts';
 import { maxUploadBytes } from '../../src/services/platform/attachments.ts';
 import { openTestDb } from '../helpers/db.ts';
 
@@ -115,8 +115,8 @@ describe('request body limits', () => {
 describe('the shape of a JSON body', () => {
 	const send = async (body: string) => {
 		const db = await openTestDb();
-		const app = createApp({ db });
-		return app.request('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+		const app = createApp({ db, resolveActor: () => ({ kind: 'user', userId: 1, isAdmin: false, sessionId: 1 }) });
+		return app.request('/api/parts', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
 	};
 
 	test('a body that is not an object is a bad request, not a server fault', async () => {
@@ -124,12 +124,60 @@ describe('the shape of a JSON body', () => {
 	});
 
 	test('a deeply nested body is refused before any code walks it', async () => {
-		const deep = `{"username":${'['.repeat(100000)}${']'.repeat(100000)},"password":"x"}`;
+		const deep = `{"name":${'['.repeat(100000)}${']'.repeat(100000)},"tier":1}`;
 		expect((await send(deep)).status).toBe(400);
 	});
 
 	test('an ordinary object still reaches validation', async () => {
-		expect((await send('{"username":"a"}')).status).toBe(422);
+		expect((await send('{"tier":0}')).status).toBe(422);
+	});
+});
+
+describe('a request from someone who has not signed in', () => {
+	test('is refused for who is asking, before the server reads what it sent', async () => {
+		const app = createApp({ db: await openTestDb() });
+		// Unreadable as JSON, so a 400 would mean the body was read first.
+		for (const path of ['/api/parts', '/api/auth/tokens', '/api/settings/auth/test']) {
+			const res = await post(app, path, '{'.repeat(1_000));
+			expect(res.status, path).toBe(401);
+		}
+		// Someone signed in still hears what is wrong with the body.
+		const db = await openTestDb();
+		const signedIn = createApp({ db, resolveActor: () => ({ kind: 'user', userId: 1, isAdmin: false, sessionId: 1 }) });
+		expect((await post(signedIn, '/api/parts', '{')).status).toBe(400);
+		expect((await post(signedIn, '/api/settings/auth/test', '{')).status).toBe(403);
+	});
+
+	test('may send only a small body where no sign-in is needed', async () => {
+		const app = createApp({ db: await openTestDb() });
+		for (const [path, type] of [
+			['/api/auth/login', 'application/json'],
+			['/api/auth/setup', 'application/json'],
+			['/api/auth/claim', 'application/json'],
+			['/api/auth/passkeys/login/complete', 'application/json'],
+			['/oauth/register', 'application/json'],
+			['/oauth/token', 'application/x-www-form-urlencoded']
+		] as const) {
+			for (const res of [
+				await post(app, path, 'a'.repeat(MAX_PUBLIC_JSON_BYTES + 1), type),
+				await post_chunked(app, path, MAX_PUBLIC_JSON_BYTES + 1, type)
+			]) {
+				expect(res.status, path).toBe(413);
+				expect(await res.json(), path).toEqual({
+					error: 'payload_too_large',
+					message: `Request body is larger than ${MAX_PUBLIC_JSON_BYTES} bytes`
+				});
+			}
+		}
+		expect((await post(app, '/api/auth/login', big(MAX_PUBLIC_JSON_BYTES / 2))).status).toBe(422);
+	});
+
+	test('a signed-in operation keeps the larger limit', async () => {
+		const app = createApp({
+			db: await openTestDb(),
+			resolveActor: () => ({ kind: 'user', userId: 1, isAdmin: false, sessionId: 1 })
+		});
+		expect((await post(app, '/api/parts', big(MAX_PUBLIC_JSON_BYTES * 2))).status).toBe(422);
 	});
 });
 

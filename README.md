@@ -99,7 +99,7 @@ These environment variables set what the server accepts. The defaults suit a tea
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPAL_MAX_JSON_BYTES` | 4194304 (4 MiB) | Largest JSON request body, for the API, `/oauth/*` and `/mcp`. Larger requests get 413. |
+| `OPAL_MAX_JSON_BYTES` | 4194304 (4 MiB) | Largest JSON request body, for the API, `/oauth/*` and `/mcp`. Larger requests get 413. Requests that need no sign-in, `/oauth/*` included, take 64 kB at most, whatever this value is. |
 | `OPAL_MAX_UPLOAD_BYTES` | 10485760 (10 MiB) | Largest uploaded file. |
 | `OPAL_IDLE_TIMEOUT_SECONDS` | 60 | A connection silent this long is closed (1 to 255). Bun checks about every 4 seconds, so it can close up to 4 seconds early. The live event stream sends a heartbeat every 5 seconds, so keep this at 10 or more. |
 | `OPAL_MAX_STREAMS_PER_USER` | 30 | Live event streams one account may hold open at once. Each open tab uses one or two. |

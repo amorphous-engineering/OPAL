@@ -17,7 +17,7 @@ import type { Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { z } from 'zod';
 import { requestBase } from './auth/base-url.ts';
-import { keepConnectionOpen } from './http/limits.ts';
+import { keepConnectionOpen, publicBodyLimit } from './http/limits.ts';
 import { clientIp } from './auth/client-ip.ts';
 import { browserHost } from './auth/host-guard.ts';
 import { requireScope } from './auth/scope.ts';
@@ -183,7 +183,11 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 		const c = impl.contract;
 		if (seen.has(c.name)) throw new Error(`Duplicate operation ${c.name}`);
 		seen.add(c.name);
+		if (c.access === 'public') app.on(c.method, `/api${c.path}`, publicBodyLimit);
 		app.on(c.method, `/api${c.path}`, async (hc) => {
+			// Before the body is read: a caller who may not run this costs no parsing.
+			const actor = await resolveActor(hc);
+			checkAccess(db, c, actor);
 			let input: Record<string, unknown> = {};
 			if (c.method === 'GET' || c.method === 'DELETE') {
 				input = Object.fromEntries(new URL(hc.req.url).searchParams);
@@ -198,13 +202,9 @@ export function mountOps(app: Hono, impls: Impl[], db: Db, resolveActor: Resolve
 				if (!isPlainInput(input)) throw new OpalError(400, 'invalid_json', 'Request body must be a JSON object');
 			}
 			Object.assign(input, hc.req.param());
-			const actor = await resolveActor(hc);
-			// Only once the body has arrived and the caller may run this: until then the idle timeout
-			// is what closes a request nobody finishes.
-			if (impl.longRunning) {
-				checkAccess(db, c, actor);
-				keepConnectionOpen(hc);
-			}
+			// Only once the body has arrived: until then the idle timeout is what closes a request
+			// nobody finishes.
+			if (impl.longRunning) keepConnectionOpen(hc);
 			const out = await runOp(impl, db, actor, input as OpInput<typeof c>, () => resolveActor(hc), {
 				cookies: cookieJar(hc),
 				request: {
