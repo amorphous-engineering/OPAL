@@ -1188,7 +1188,9 @@ export class AuthorStore implements DocController {
 			fields.length ? JSON.stringify(d.dataSchema) : null,
 			[...d.dependsOn].sort(),
 			d.images.map((i) => [i.id, norm(i.caption)]),
-			d.kit.map((k) => [k.id, toNum(k.quantity), k.usage, norm(k.notes)])
+			d.kit.map((k) => [k.id, toNum(k.quantity), k.usage, norm(k.notes), norm(k.into)]),
+			d.performer?.name ?? null,
+			d.units.map((u) => [u.key, u.label, u.partId, u.required])
 		];
 	}
 
@@ -1221,7 +1223,15 @@ export class AuthorStore implements DocController {
 				fields.length ? JSON.stringify(st.data_schema) : null,
 				[...(op?.depends_on ?? [])].sort(),
 				st.images.map((i) => [i.id, norm(i.caption)]),
-				st.step_kit.map((k) => [k.id, k.quantity_required, k.usage_type, norm(k.notes)])
+				st.step_kit.map((k) => [
+					k.id,
+					k.quantity_required,
+					k.usage_type,
+					norm(k.notes),
+					norm(k.into)
+				]),
+				st.performer?.name ?? null,
+				(st.units ?? []).map((u) => [u.key, u.label.trim(), u.partId, u.required])
 			]);
 		}
 		return JSON.stringify(local);
