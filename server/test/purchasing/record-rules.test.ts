@@ -143,6 +143,17 @@ describe('a placed order is pen', () => {
 		await setStatus(s, po.id, 'ordered');
 		expect((await s.call('POST', `${base}/amend`, { qtyOrdered: '5', reason: 'r' })).status).toBe(200);
 	});
+
+	test('a held order takes no charge until it resumes', async () => {
+		const s = await setup();
+		const po = await orderedPo(s, makePart(s.db).id, '4');
+		await setStatus(s, po.id, 'on_hold');
+		const charge = () => s.call('POST', `/purchases/${po.id}/expenses`, { kind: 'shipping', amount: '5' });
+		const refused = await charge();
+		expect([refused.status, refused.body.error]).toEqual([409, 'wrong_state']);
+		await setStatus(s, po.id, 'ordered');
+		expect((await charge()).status).toBe(200);
+	});
 });
 
 describe('amending a line', () => {

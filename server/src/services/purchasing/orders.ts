@@ -895,6 +895,7 @@ export function addCharge(
 ): PurchaseExpense {
 	const p = getRow(ctx, i.id);
 	if (p.status === 'cancelled') throw conflict('wrong_state', 'Cannot add charges to a cancelled purchase');
+	if (p.status === 'on_hold') throw conflict('wrong_state', 'Cannot add charges to a purchase on hold. Resume it first');
 	const note = (i.note ?? '').trim();
 	const e = insert(ctx, purchaseExpense, {
 		purchaseId: p.id,
