@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { now } from '@opal/shared';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createApp } from '../../src/app.ts';
@@ -8,9 +8,12 @@ import { KEY_FILE } from '../../src/auth/sealed.ts';
 import type { Actor } from '../../src/context.ts';
 import type { Db } from '../../src/db/client.ts';
 import { openSchemaDb } from '../../src/db/dev-schema.ts';
-import { auditLog, authSetting, part, user } from '../../src/db/schema/index.ts';
+import { auditLog, authSetting, part, plugin, pluginSetting, user } from '../../src/db/schema/index.ts';
 import { serialized } from '../../src/registry.ts';
 import { readSettings, writeSetting } from '../../src/services/auth/settings.ts';
+import { PluginHost } from '../../src/services/plugins/host.ts';
+import { idleRuntime, setRuntime } from '../../src/services/plugins/runtime.ts';
+import { sealSetting } from '../../src/services/plugins/store.ts';
 import { forgetLifecycle } from '../../src/services/reports/lifecycle.ts';
 import { demoPackPath } from '../../src/services/reports/demo.ts';
 
@@ -321,6 +324,55 @@ describe('factory reset', () => {
 		const ts = now();
 		t.db.insert(part).values({ internalPn: 'P-1', name: 'Phoenix', unitOfMeasure: 'ea', trackingType: 'bulk', procurement: 'buy', tier: 3, createdAt: ts, updatedAt: ts }).run();
 		expect(parts(t.db)).toEqual(['Phoenix']);
+	});
+
+	test('it stops the plugins, and erases their code and their state', async () => {
+		const t = await boot();
+		const source = join(import.meta.dir, '../fixtures/plugins/echo');
+		const manifest = JSON.parse(readFileSync(join(source, 'opal-plugin.json'), 'utf8'));
+		const ts = { createdAt: now(), updatedAt: now() };
+		const bot = t.db.insert(user).values({ username: 'plugin.echo', name: 'Echo', ...ts }).returning().get();
+		const row = t.db.insert(plugin).values({ key: 'echo', source: `local:${source}`, sha: 'local', version: '0.1.0', manifest, enabled: true, userId: bot.id, ...ts }).returning().get();
+		t.db.insert(pluginSetting).values({ pluginId: row.id, key: 'apiKey', secret: true, value: sealSetting('echo', 'apiKey', 'old'), ...ts }).run();
+		const host = new PluginHost(t.db, { healthPollMs: 25, killAfterMs: 1000 });
+		setRuntime(host);
+		try {
+			await host.start('echo');
+			for (let i = 0; i < 800 && host.port('echo') === null; i++) await Bun.sleep(25);
+			const { pid } = host.process('echo');
+			for (let i = 0; i < 200 && host.log('echo').length === 0; i++) await Bun.sleep(25);
+			expect(host.log('echo')).not.toEqual([]);
+			expect(pid).not.toBeNull();
+			const folders = [join(dir, 'plugins', 'echo', 'a'.repeat(40)), join(dir, 'plugin-data', 'echo')];
+			for (const f of folders) {
+				mkdirSync(f, { recursive: true });
+				writeFileSync(join(f, 'file'), 'x');
+			}
+			expect((await t.call('POST', '/settings/factory-reset', { confirm: 'RESET' })).status).toBe(200);
+			await t.settled();
+			expect(host.process('echo').state).toBe('stopped');
+			expect(host.log('echo')).toEqual([]);
+			expect(() => process.kill(pid!, 0)).toThrow();
+			expect(folders.filter((f) => existsSync(f))).toEqual([]);
+		} finally {
+			await host.stopAll();
+			setRuntime(idleRuntime);
+		}
+	}, 60_000);
+
+	test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder it cannot remove does not leave the server without a database', async () => {
+		const t = await boot();
+		const locked = join(dir, 'plugin-data', 'echo', 'cache');
+		mkdirSync(locked, { recursive: true });
+		writeFileSync(join(locked, 'file'), 'x');
+		chmodSync(locked, 0);
+		try {
+			expect((await t.call('POST', '/settings/factory-reset', { confirm: 'RESET' })).status).toBe(200);
+			await t.settled();
+			expect(parts(t.db)).toEqual([]);
+		} finally {
+			if (existsSync(locked)) chmodSync(locked, 0o700);
+		}
 	});
 
 	test('a factory reset invalidates signed links from before it', async () => {

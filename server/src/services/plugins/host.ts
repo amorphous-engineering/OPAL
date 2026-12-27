@@ -358,6 +358,11 @@ export class PluginHost implements PluginRuntime {
 		if (userId !== null) this.queueRevoke(userId);
 	}
 
+	async forget(key: string): Promise<void> {
+		await this.stop(key);
+		this.entries.delete(key);
+	}
+
 	async stopAll(): Promise<void> {
 		await Promise.all([...this.entries.keys()].map((k) => this.stop(k)));
 		await Promise.allSettled([...this.pending]);
