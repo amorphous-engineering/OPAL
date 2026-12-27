@@ -63,6 +63,17 @@ describe('adjust', () => {
 		expect(r.status).toBe(422);
 	});
 
+	test('a serialized unit is on hand or not, never a fraction', async () => {
+		const s = await setup();
+		const rec = await receive(s, makePart(s.db, { tracking: 'serialized' }).id, '1');
+		const half = await s.call('POST', `/inventory/${rec.id}/adjust`, { adjustment: '-0.5', reason: 'damage' });
+		expect(half.status).toBe(422);
+		const counted = await s.call('POST', `/inventory/${rec.id}/count`, { countedQuantity: '0.5' });
+		expect(counted.status).toBe(422);
+		expect(counted.body.fields.countedQuantity).toContain('0 or 1');
+		expect(balanceOf(s.ctx, rec.id)).toBe(parseQty('1'));
+	});
+
 	test('the cycle_count reason writes a count move', async () => {
 		const s = await setup();
 		const p = makePart(s.db);

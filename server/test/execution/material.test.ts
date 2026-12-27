@@ -77,6 +77,19 @@ describe('kit and consumption', () => {
 		expect((await t.call('POST', `/executions/${e.id}/consume`, { items: [{ stockId: 9999, quantity: '1' }] })).status).toBe(404);
 	});
 
+	test('a serialized unit is consumed whole and produced whole', async () => {
+		const t = await setup();
+		const motor = await t.part('Motor');
+		const unit = await t.stock(motor.id, '1');
+		const e = await t.cut(await t.published(['A']));
+		const c = await t.call('POST', `/executions/${e.id}/consume`, { items: [{ stockId: unit.id, quantity: '0.5' }] });
+		expect(c.status).toBe(422);
+		expect((await t.ok('GET', `/inventory/${unit.id}`)).balance).toBe('1');
+		const p = await t.call('POST', `/executions/${e.id}/produce`, { items: [{ partId: motor.id, quantity: '0.5', location: 'Dock' }] });
+		expect(p.status).toBe(422);
+		expect(await t.ok('GET', `/executions/${e.id}/productions`)).toEqual([]);
+	});
+
 	test('the reconciliation compares kit, step kit and what was consumed, and lists the unplanned', async () => {
 		const t = await setup();
 		const { screw, plate, pid } = await kitted(t);

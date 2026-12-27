@@ -64,8 +64,8 @@ export function countStock(
 	if (input.counted < 0) {
 		throw invalid('countedQuantity', `Counted quantity cannot be negative (${formatQty(input.counted)})`);
 	}
-	if (p.trackingType === 'serialized' && input.counted > QTY_SCALE) {
-		throw invalid('countedQuantity', 'A serialized unit cannot have a quantity above 1');
+	if (p.trackingType === 'serialized' && input.counted !== 0 && input.counted !== QTY_SCALE) {
+		throw invalid('countedQuantity', 'A serialized unit counts 0 or 1');
 	}
 	writeMove(ctx, {
 		stockId: rec.id,
