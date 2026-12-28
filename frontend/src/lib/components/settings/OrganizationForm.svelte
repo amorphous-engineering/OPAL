@@ -16,8 +16,14 @@
 	import * as NativeSelect from '#lib/components/ui/native-select/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
+	import CalloutLabel from '#lib/components/procedure-doc/CalloutLabel.svelte';
 	import { ApiError, opal } from '#lib/api.js';
-	import { DEFAULT_PART_NUMBER_FORMAT, PART_NUMBER_VARIABLES, variantFormat } from '@opal/shared';
+	import {
+		DEFAULT_PART_NUMBER_FORMAT,
+		PART_NUMBER_VARIABLES,
+		partNumberJoinProblem,
+		variantFormat
+	} from '@opal/shared';
 	import type { OrgSettings } from './types.js';
 
 	let { existing }: { existing: OrgSettings | null } = $props();
@@ -163,6 +169,8 @@
 			return 'With variants on, the format ends with a separator and {variant}, after {sequence}';
 		if (!variants && format.includes('{variant}'))
 			return 'With variants off, the format has no {variant}';
+		const join = partNumberJoinProblem(format, separator);
+		if (join) return join.message[0].toUpperCase() + join.message.slice(1);
 		return null;
 	});
 
@@ -444,6 +452,17 @@
 		</Section>
 		<Section title="Part numbering">
 			<div class="grid grid-cols-1 gap-3 p-3">
+				<p
+					role="note"
+					aria-label="Caution"
+					class="m-0 grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2.5 text-sm"
+				>
+					<CalloutLabel kind="caution" class="mt-px" />
+					<span
+						>Changes to your part numbering schema will not be applied retroactively. Proceed with
+						caution.</span
+					>
+				</p>
 				<div class="grid grid-cols-1 gap-3 sm:grid-cols-4">
 					<div class="grid grid-cols-1 gap-1.5">
 						<Label for="pn-prefix">Prefix</Label>
@@ -455,7 +474,6 @@
 							<NativeSelect.Option value="-">- dash</NativeSelect.Option>
 							<NativeSelect.Option value="_">_ underscore</NativeSelect.Option>
 							<NativeSelect.Option value=".">. dot</NativeSelect.Option>
-							<NativeSelect.Option value="">none</NativeSelect.Option>
 						</NativeSelect.Root>
 					</div>
 					<div class="grid grid-cols-1 gap-1.5">
