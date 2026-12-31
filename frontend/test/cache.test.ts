@@ -140,4 +140,61 @@ describe('read cache', () => {
 		expect(domainForPath('/purchases/1/expenses')).toBe('purchasing');
 		expect(domainForPath('/suppliers?limit=500')).toBe('purchasing');
 	});
+
+	// Receiving a purchase order creates stock. The kit check and the cut preview of a work order
+	// read stock, so a copy from before the receipt must not be served after it.
+	for (const path of ['/executions/1/kit', '/executions/preview?procedureId=1&quantity=1']) {
+		test(`a receipt on a purchase order refreshes ${path} in the tab that received it`, async () => {
+			setStreamLive(true);
+			let onHand = 0;
+			const read = () => cachedGet(path, async () => ({ onHand }));
+			expect((await read()).onHand).toBe(0);
+
+			onHand = 5;
+			invalidatePath('/purchases/1/receive');
+			expect((await read()).onHand).toBe(5);
+		});
+
+		test(`a receipt on a purchase order refreshes ${path} in another open window`, async () => {
+			setStreamLive(true);
+			let onHand = 0;
+			const read = () => cachedGet(path, async () => ({ onHand }));
+			expect((await read()).onHand).toBe(0);
+
+			onHand = 5;
+			// The server names the first part of the operation: `purchasing.orders.receive`.
+			invalidateDomain('purchasing');
+			expect((await read()).onHand).toBe(5);
+		});
+	}
+
+	test('kit lines in the template editor show the stock after a receipt, a count or a move', async () => {
+		setStreamLive(true);
+		let onHand = 0;
+		const read = () => cachedGet('/procedures/1/kit', async () => ({ onHand }));
+		for (const write of ['/purchases/1/receive', '/inventory/1/count', '/inventory/1/transfer']) {
+			await read();
+			onHand++;
+			invalidatePath(write);
+			expect((await read()).onHand).toBe(onHand);
+		}
+	});
+
+	test('stock, part and purchase pages show the new name of a person or a procedure', async () => {
+		setStreamLive(true);
+		const cases: [string, string[]][] = [
+			['/users/1', ['/inventory/opal/OPAL-0001/history', '/parts/1/history', '/purchases/1']],
+			['/procedures/1', ['/inventory/opal/OPAL-0001/history']]
+		];
+		for (const [write, reads] of cases) {
+			for (const path of reads) {
+				let name = 'old';
+				const read = () => cachedGet(path, async () => ({ name }));
+				await read();
+				name = 'new';
+				invalidatePath(write);
+				expect((await read()).name).toBe('new');
+			}
+		}
+	});
 });

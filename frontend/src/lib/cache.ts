@@ -70,10 +70,13 @@ const AFFECTED_DOMAINS: Record<string, readonly string[] | '*'> = {
 		'risks',
 		'attachments'
 	],
-	inventory: ['inventory', 'parts', 'purchasing', 'execution'],
-	purchasing: ['purchasing', 'inventory', 'parts', 'attachments'],
+	// Kit lines, on a work order and in the template editor, show the stock on hand.
+	inventory: ['inventory', 'parts', 'purchasing', 'execution', 'procedures'],
+	// A receipt creates stock, so it reaches everything a stock change does.
+	purchasing: ['purchasing', 'inventory', 'parts', 'execution', 'procedures', 'attachments'],
 	procedures: [
 		'procedures',
+		'inventory',
 		'execution',
 		'parts',
 		'datasets',
@@ -114,7 +117,19 @@ const AFFECTED_DOMAINS: Record<string, readonly string[] | '*'> = {
 		'roles'
 	],
 	workcenters: ['workcenters', 'procedures', 'execution'],
-	users: ['users', 'roles', 'issues', 'risks', 'requirements', 'projects', 'settings', 'execution'],
+	users: [
+		'users',
+		'roles',
+		'issues',
+		'risks',
+		'requirements',
+		'projects',
+		'settings',
+		'execution',
+		'inventory',
+		'parts',
+		'purchasing'
+	],
 	roles: ['roles', 'users', 'gates', 'projects', 'settings', 'procedures', 'execution'],
 	gates: ['gates', 'roles', 'settings'],
 	welcome: ['welcome', 'projects', 'settings', 'reports'],
